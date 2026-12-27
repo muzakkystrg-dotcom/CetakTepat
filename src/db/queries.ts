@@ -1,4 +1,4 @@
-import { asc, desc, eq } from "drizzle-orm";
+import { asc, desc, eq, max } from "drizzle-orm";
 import { DEFAULT_WORKSPACE_ID } from "../lib/workspace";
 import { ensureSchema, getDb, getRuntimeEnv } from "./index";
 import {
@@ -9,8 +9,9 @@ import {
   orders,
   pricingRules,
   waNotifications,
+  workspaceRevisions,
 } from "./schema";
-import { resetDemoDatabase } from "./seed";
+import { seedWorkspaceIfEmpty } from "./seed";
 import type {
   AgentTraceRecord,
   BindingType,
@@ -52,8 +53,10 @@ export function hashQueueState(
   }>,
   inventory: Array<{ sku: string; stockQty: number }>,
   pricing: Array<{ ruleKey: string; unitPrice: number }>,
+  revision: number = 1,
 ): string {
   const canonical = JSON.stringify({
+    r: revision,
     j: [...jobs]
       .sort((a, b) => a.id.localeCompare(b.id))
       .map((j) => [j.id, j.orderId, j.machineType, j.startAt, j.endAt, j.status, j.isDelayed ? 1 : 0]),
@@ -77,15 +80,43 @@ export function hashQueueState(
   }
   const part1 = (h1 >>> 0).toString(16).padStart(8, "0");
   const part2 = (h2 >>> 0).toString(16).padStart(4, "0").slice(0, 4);
-  return `qv-${part1}${part2}`;
+  return `qv-r${revision}-${part1}${part2}`;
+}
+
+export async function getCurrentRevision(
+  workspaceId: string = DEFAULT_WORKSPACE_ID,
+): Promise<number> {
+  await ensureSchema();
+  const db = await getDb();
+  const rows = await db
+    .select({ maxRev: max(workspaceRevisions.revision) })
+    .from(workspaceRevisions)
+    .where(eq(workspaceRevisions.workspaceId, workspaceId));
+  const value = rows[0]?.maxRev;
+  return typeof value === "number" && value >= 1 ? value : 1;
+}
+
+export async function ensureWorkspaceSeeded(
+  workspaceId: string = DEFAULT_WORKSPACE_ID,
+): Promise<void> {
+  await ensureSchema();
+  const db = await getDb();
+  const existing = await db
+    .select({ id: pricingRules.id })
+    .from(pricingRules)
+    .where(eq(pricingRules.workspaceId, workspaceId))
+    .limit(1);
+  if (existing.length === 0) {
+    await seedWorkspaceIfEmpty(workspaceId);
+  }
 }
 
 export async function computeQueueVersion(
   workspaceId: string = DEFAULT_WORKSPACE_ID,
 ): Promise<string> {
-  await ensureSchema();
+  await ensureWorkspaceSeeded(workspaceId);
   const db = await getDb();
-  const [jobRows, invRows, priceRows] = await Promise.all([
+  const [jobRows, invRows, priceRows, revision] = await Promise.all([
     db
       .select()
       .from(machineJobs)
@@ -101,8 +132,9 @@ export async function computeQueueVersion(
       .from(pricingRules)
       .where(eq(pricingRules.workspaceId, workspaceId))
       .orderBy(asc(pricingRules.ruleKey)),
+    getCurrentRevision(workspaceId),
   ]);
-  return hashQueueState(jobRows, invRows, priceRows);
+  return hashQueueState(jobRows, invRows, priceRows, revision);
 }
 
 async function fetchCoreRows(workspaceId: string) {
@@ -143,15 +175,16 @@ async function fetchCoreRows(workspaceId: string) {
       .from(waNotifications)
       .where(eq(waNotifications.workspaceId, workspaceId))
       .orderBy(desc(waNotifications.sentAt)),
+    getCurrentRevision(workspaceId),
   ]);
 }
 
 export async function getDashboardState(
   workspaceId: string = DEFAULT_WORKSPACE_ID,
 ): Promise<DashboardState> {
-  await ensureSchema();
+  await ensureWorkspaceSeeded(workspaceId);
 
-  let [
+  const [
     orderRows,
     pageRows,
     jobRows,
@@ -159,21 +192,8 @@ export async function getDashboardState(
     priceRows,
     traceRows,
     waRows,
+    revision,
   ] = await fetchCoreRows(workspaceId);
-
-  // Auto-seed only this workspace when it has no data yet.
-  if (priceRows.length === 0 && invRows.length === 0 && orderRows.length === 0) {
-    await resetDemoDatabase(workspaceId);
-    [
-      orderRows,
-      pageRows,
-      jobRows,
-      invRows,
-      priceRows,
-      traceRows,
-      waRows,
-    ] = await fetchCoreRows(workspaceId);
-  }
 
   const orderMetaById = new Map<string, { orderCode: string; customerName: string }>();
   for (const row of orderRows) {
@@ -254,7 +274,7 @@ export async function getDashboardState(
 
   const mappedPricing: PricingRuleRecord[] = priceRows;
   const geminiKey = await getRuntimeEnv("GEMINI_API_KEY");
-  const queueVersion = hashQueueState(jobRows, invRows, priceRows);
+  const queueVersion = hashQueueState(jobRows, invRows, priceRows, revision);
 
   return {
     orders: mappedOrders,

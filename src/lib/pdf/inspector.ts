@@ -38,19 +38,95 @@ const pageInspectionSchema = z.object({
   thumbnailDataUrl: z.string().optional(),
 });
 
-const pdfInspectionResultSchema = z.object({
-  fileName: z.string().trim().min(1).max(260),
-  fileSizeBytes: z.number().int().min(0).max(MAX_UPLOAD_BYTES),
-  pageCount: z.number().int().min(1).max(MAX_UPLOAD_PAGES),
-  paperSizes: z.array(PAPER_SIZE_SCHEMA).min(1),
-  hasMixedPaperSizes: z.boolean(),
-  bwPages: z.number().int().min(0),
-  accidentalColorPages: z.number().int().min(0),
-  fullColorPages: z.number().int().min(0),
-  marginRiskPages: z.array(z.number().int().min(1)),
-  pages: z.array(pageInspectionSchema).min(1).max(MAX_UPLOAD_PAGES),
-  inspectionMs: z.number().finite().min(0),
-});
+export const pdfInspectionSchema = z
+  .object({
+    fileName: z.string().trim().min(1).max(260),
+    fileSizeBytes: z.number().int().min(0).max(MAX_UPLOAD_BYTES),
+    pageCount: z.number().int().min(1).max(MAX_UPLOAD_PAGES),
+    paperSizes: z.array(PAPER_SIZE_SCHEMA).min(1),
+    hasMixedPaperSizes: z.boolean(),
+    bwPages: z.number().int().min(0),
+    accidentalColorPages: z.number().int().min(0),
+    fullColorPages: z.number().int().min(0),
+    marginRiskPages: z.array(z.number().int().min(1)),
+    pages: z.array(pageInspectionSchema).min(1).max(MAX_UPLOAD_PAGES),
+    inspectionMs: z.number().finite().min(0),
+  })
+  .superRefine((val, ctx) => {
+    if (val.pages.length !== val.pageCount) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["pages"],
+        message: `Jumlah item pages (${val.pages.length}) harus sama dengan pageCount (${val.pageCount}).`,
+      });
+    }
+
+    const seenPages = new Set<number>();
+    let bwCount = 0;
+    let accidentalCount = 0;
+    let fullCount = 0;
+
+    for (let i = 0; i < val.pages.length; i++) {
+      const page = val.pages[i];
+      if (page.pageNumber < 1 || page.pageNumber > val.pageCount) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["pages", i, "pageNumber"],
+          message: `pageNumber ${page.pageNumber} berada di luar rentang 1..${val.pageCount}.`,
+        });
+      } else if (seenPages.has(page.pageNumber)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["pages", i, "pageNumber"],
+          message: `pageNumber ${page.pageNumber} duplikat.`,
+        });
+      }
+      seenPages.add(page.pageNumber);
+
+      if (page.colorType === "BW") bwCount++;
+      else if (page.colorType === "ACCIDENTAL_COLOR") accidentalCount++;
+      else fullCount++;
+    }
+
+    if (val.bwPages + val.accidentalColorPages + val.fullColorPages !== val.pageCount) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["bwPages"],
+        message: "Total bwPages + accidentalColorPages + fullColorPages harus sama dengan pageCount.",
+      });
+    }
+
+    if (
+      val.bwPages !== bwCount ||
+      val.accidentalColorPages !== accidentalCount ||
+      val.fullColorPages !== fullCount
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["pages"],
+        message: "Ringkasan jumlah halaman warna tidak cocok dengan rincian array pages.",
+      });
+    }
+
+    const seenRisk = new Set<number>();
+    for (let i = 0; i < val.marginRiskPages.length; i++) {
+      const p = val.marginRiskPages[i];
+      if (p < 1 || p > val.pageCount) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["marginRiskPages", i],
+          message: `marginRiskPages ${p} berada di luar rentang 1..${val.pageCount}.`,
+        });
+      } else if (seenRisk.has(p)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["marginRiskPages", i],
+          message: `marginRiskPages ${p} duplikat.`,
+        });
+      }
+      seenRisk.add(p);
+    }
+  });
 
 function roundTo(value: number, decimals: number): number {
   const factor = 10 ** decimals;
@@ -134,9 +210,24 @@ export function computeColorRatioFromRgba(
   return coloredPixels / validPixels;
 }
 
+export function applyAffineTransform(
+  m1: readonly number[],
+  m2: readonly number[],
+): [number, number, number, number, number, number] {
+  return [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+}
+
 export function computeMinLeftMarginMm(
-  items: Array<{ str: string; transform: number[] }>,
+  items: Array<{ str: string; transform: number[]; width?: number; height?: number }>,
   fallbackWidthMm: number = PAPER_DIMENSIONS_MM.A4.width,
+  viewportTransform?: readonly number[],
 ): number {
   let minXPt = Number.POSITIVE_INFINITY;
 
@@ -144,11 +235,47 @@ export function computeMinLeftMarginMm(
     if (!item.str || item.str.trim().length === 0) {
       continue;
     }
-    const x = item.transform?.[4];
-    if (typeof x !== "number" || !Number.isFinite(x)) {
+    if (!Array.isArray(item.transform) || item.transform.length < 6) {
       continue;
     }
-    const clampedX = Math.max(0, x);
+
+    let candidateX: number;
+    if (viewportTransform && viewportTransform.length >= 6) {
+      const tx = applyAffineTransform(viewportTransform, item.transform);
+      const anchorX = tx[4];
+      if (!Number.isFinite(anchorX)) {
+        continue;
+      }
+      candidateX = anchorX;
+
+      if (typeof item.width === "number" && Number.isFinite(item.width) && item.width > 0) {
+        const lenX = Math.hypot(tx[0], tx[1]);
+        if (lenX > 0) {
+          const endX = anchorX + (tx[0] / lenX) * item.width;
+          if (endX < candidateX) {
+            candidateX = endX;
+          }
+        }
+      }
+
+      if (typeof item.height === "number" && Number.isFinite(item.height) && item.height > 0) {
+        const lenY = Math.hypot(tx[2], tx[3]);
+        if (lenY > 0) {
+          const topX = anchorX + (tx[2] / lenY) * item.height;
+          if (topX < candidateX) {
+            candidateX = topX;
+          }
+        }
+      }
+    } else {
+      const x = item.transform[4];
+      if (typeof x !== "number" || !Number.isFinite(x)) {
+        continue;
+      }
+      candidateX = x;
+    }
+
+    const clampedX = Math.max(0, candidateX);
     if (clampedX < minXPt) {
       minXPt = clampedX;
     }
@@ -158,6 +285,39 @@ export function computeMinLeftMarginMm(
     return roundTo(fallbackWidthMm, 2);
   }
   return roundTo(ptToMm(minXPt), 2);
+}
+
+export function computeMinLeftMarginFromRgba(
+  data: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+  pageWidthMm: number,
+): number | null {
+  if (width <= 0 || height <= 0 || pageWidthMm <= 0 || data.length < width * height * 4) {
+    return null;
+  }
+
+  for (let col = 0; col < width; col++) {
+    let inkPixels = 0;
+    for (let row = 0; row < height; row++) {
+      const offset = (row * width + col) * 4;
+      const a = data[offset + 3];
+      if (a < 16) {
+        continue;
+      }
+      const r = data[offset];
+      const g = data[offset + 1];
+      const b = data[offset + 2];
+      if (r < 240 || g < 240 || b < 240) {
+        inkPixels++;
+        if (inkPixels >= 3) {
+          return roundTo((col / width) * pageWidthMm, 2);
+        }
+      }
+    }
+  }
+
+  return null;
 }
 
 export function compressPageRanges(pages: number[]): string {
@@ -191,7 +351,7 @@ export function compressPageRanges(pages: number[]): string {
 export function validatePdfInspectionResult(
   data: unknown,
 ): PdfInspectionResult {
-  return pdfInspectionResultSchema.parse(data);
+  return pdfInspectionSchema.parse(data);
 }
 
 async function loadPdfJs() {
@@ -217,12 +377,17 @@ async function toBytesCopy(
 }
 
 function getTextItems(
-  items: Array<{ str?: string; transform?: number[] }>,
-): Array<{ str: string; transform: number[] }> {
-  const out: Array<{ str: string; transform: number[] }> = [];
+  items: Array<{ str?: string; transform?: number[]; width?: number; height?: number }>,
+): Array<{ str: string; transform: number[]; width?: number; height?: number }> {
+  const out: Array<{ str: string; transform: number[]; width?: number; height?: number }> = [];
   for (const item of items) {
     if (typeof item.str === "string" && Array.isArray(item.transform)) {
-      out.push({ str: item.str, transform: item.transform });
+      out.push({
+        str: item.str,
+        transform: item.transform,
+        ...(typeof item.width === "number" ? { width: item.width } : {}),
+        ...(typeof item.height === "number" ? { height: item.height } : {}),
+      });
     }
   }
   return out;
@@ -329,10 +494,25 @@ export async function inspectPdfInBrowser(
       else fullColorPages++;
 
       const textContent = await page.getTextContent();
-      const leftMarginMm = computeMinLeftMarginMm(
-        getTextItems(textContent.items as Array<{ str?: string; transform?: number[] }>),
-        widthMm,
+      const textItems = getTextItems(
+        textContent.items as Array<{
+          str?: string;
+          transform?: number[];
+          width?: number;
+          height?: number;
+        }>,
       );
+      const hasVisibleText = textItems.some(
+        (item) => item.str.trim().length > 0 && item.transform.length >= 6,
+      );
+      const leftMarginMm = hasVisibleText
+        ? computeMinLeftMarginMm(textItems, widthMm, viewport1.transform)
+        : (computeMinLeftMarginFromRgba(
+            imageData.data,
+            targetWidth,
+            targetHeight,
+            widthMm,
+          ) ?? widthMm);
       const marginRisk = leftMarginMm < MARGIN_THRESHOLD_MM;
       if (marginRisk) {
         marginRiskPages.push(pageNumber);

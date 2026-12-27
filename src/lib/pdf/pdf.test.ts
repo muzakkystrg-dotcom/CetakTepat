@@ -8,10 +8,12 @@ import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import { MARGIN_THRESHOLD_MM } from "../constants";
 import type { OrderWithDetails, PdfInspectionResult } from "../types";
 import {
+  applyAffineTransform,
   classifyColorRatio,
   classifyPaperSize,
   compressPageRanges,
   computeColorRatioFromRgba,
+  computeMinLeftMarginFromRgba,
   computeMinLeftMarginMm,
   ptToMm,
   validatePdfInspectionResult,
@@ -148,6 +150,78 @@ test("validatePdfInspectionResult accepts valid payloads and rejects invalid one
   assert.deepEqual(validatePdfInspectionResult(valid), valid);
   assert.throws(() => validatePdfInspectionResult({ ...valid, pageCount: 200 }));
   assert.throws(() => validatePdfInspectionResult({ ...valid, paperSizes: ["B5"] }));
+  // C-4 cross-field validation checks
+  assert.throws(() => validatePdfInspectionResult({ ...valid, pageCount: 50, pages: [] }));
+  assert.throws(() => validatePdfInspectionResult({ ...valid, fileName: "   " }));
+  assert.throws(() =>
+    validatePdfInspectionResult({
+      ...valid,
+      pages: [valid.pages[0], { ...valid.pages[1], pageNumber: 1 }],
+    }),
+  );
+  assert.throws(() =>
+    validatePdfInspectionResult({
+      ...valid,
+      pages: [{ ...valid.pages[0], leftMarginMm: -2 }, valid.pages[1]],
+    }),
+  );
+  assert.throws(() =>
+    validatePdfInspectionResult({ ...valid, bwPages: 2, accidentalColorPages: 1 }),
+  );
+  assert.throws(() =>
+    validatePdfInspectionResult({ ...valid, bwPages: 2, accidentalColorPages: 0 }),
+  );
+  assert.throws(() =>
+    validatePdfInspectionResult({ ...valid, marginRiskPages: [1, 1] }),
+  );
+  assert.throws(() =>
+    validatePdfInspectionResult({ ...valid, marginRiskPages: [5] }),
+  );
+});
+
+test("H-11: applyAffineTransform and computeMinLeftMarginMm handle shifted CropBox and Rotate 180", () => {
+  // Shifted CropBox [50, 0, 645.28, 841.89] translates X by -50pt
+  const shiftedVp = [1, 0, 0, -1, -50, 841.89];
+  const tx = applyAffineTransform(shiftedVp, [12, 0, 0, 12, 76, 700]);
+  assert.equal(tx[4], 26);
+  const shiftedMargin = computeMinLeftMarginMm(
+    [{ str: "BAB I", transform: [12, 0, 0, 12, 76, 700], width: 40 }],
+    210,
+    shiftedVp,
+  );
+  assert.equal(shiftedMargin, 9.17);
+
+  // Rotate 180 on A4 (595.28pt wide): raw x=460, width=100 -> visual left edge 595.28 - 560 = 35.28pt (~12.45mm)
+  const rot180Vp = [-1, 0, 0, 1, 595.28, 0];
+  const rot180Margin = computeMinLeftMarginMm(
+    [{ str: "Terbalik", transform: [12, 0, 0, 12, 460, 700], width: 100 }],
+    210,
+    rot180Vp,
+  );
+  assert.ok(Math.abs(rot180Margin - 12.45) < 0.05);
+});
+
+test("H-11: computeMinLeftMarginFromRgba detects first ink column and ignores noise/blank", () => {
+  const width = 100;
+  const height = 50;
+  const buf = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < width * height; i++) {
+    const o = i * 4;
+    buf[o] = 255; buf[o + 1] = 255; buf[o + 2] = 255; buf[o + 3] = 255;
+  }
+  assert.equal(computeMinLeftMarginFromRgba(buf, width, height, 210), null);
+
+  // Single noise pixel at col=2 must be ignored
+  const noiseO = (10 * width + 2) * 4;
+  buf[noiseO] = 0; buf[noiseO + 1] = 0; buf[noiseO + 2] = 0;
+  assert.equal(computeMinLeftMarginFromRgba(buf, width, height, 210), null);
+
+  // 4 ink pixels at col=5 -> (5 / 100) * 210 = 10.5 mm
+  for (let row = 5; row < 9; row++) {
+    const o = (row * width + 5) * 4;
+    buf[o] = 20; buf[o + 1] = 20; buf[o + 2] = 20;
+  }
+  assert.equal(computeMinLeftMarginFromRgba(buf, width, height, 210), 10.5);
 });
 
 test("real sample PDFs load with pdf-lib and match expected page counts and dimensions", async () => {
@@ -359,4 +433,78 @@ test("generateWorkTicketPdf produces a valid parseable PDF for full and minimal 
   assert.ok(minBytes.byteLength > 1000);
   const loadedMin = await PDFDocument.load(minBytes);
   assert.equal(loadedMin.getPageCount(), 1);
+});
+
+async function extractTicketText(bytes: Uint8Array): Promise<string> {
+  const doc = await pdfjsLib.getDocument({ data: bytes.slice(), useSystemFonts: true }).promise;
+  try {
+    const page = await doc.getPage(1);
+    const tc = await page.getTextContent();
+    return tc.items
+      .flatMap((it) => ("str" in it ? [it.str] : []))
+      .join(" ");
+  } finally {
+    await doc.destroy();
+  }
+}
+
+test("M-2 & L-2: work ticket hides KILAT when rejected, mirrors color margin/tray rules, and wraps long lines cleanly", async () => {
+  const rejectedRushOrder: OrderWithDetails = {
+    id: "ord-m2-l2",
+    orderCode: "#CT-099",
+    customerName: "Sari Wulandari",
+    customerPhone: "0812-0000-0999",
+    fileName: "dokumen-uji-nama-file-sangat-panjang-sekali-untuk-memastikan-pembungkusan-teks-rapih.pdf",
+    pageCount: 6,
+    bindingType: "SOFT_COVER",
+    coverColor: "BIRU",
+    isRush: true,
+    deadlineAt: "2026-12-27T06:00:00.000Z",
+    customerNote:
+      "Tolong dicetak rapi dengan catatan pelanggan yang cukup panjang agar memastikan area HITL tidak melampaui batas bingkai kartu tiket kerja.",
+    status: "APPROVED",
+    quoteStandard: 15000,
+    quoteFinal: 15000,
+    savingsAmount: 0,
+    riskSummaryJson: "[]",
+    hitlDecisionsJson: "{}",
+    auditQueueVersion: null,
+    createdAt: "2026-12-27T04:00:00.000Z",
+    pages: [
+      { id: 1, orderId: "ord-m2-l2", pageNumber: 1, paperSize: "A4", widthMm: 210, heightMm: 297, colorType: "BW", colorRatio: 0, leftMarginMm: 22, marginRisk: false },
+      { id: 2, orderId: "ord-m2-l2", pageNumber: 2, paperSize: "A4", widthMm: 210, heightMm: 297, colorType: "FULL_COLOR", colorRatio: 0.2, leftMarginMm: 8.5, marginRisk: true },
+      { id: 3, orderId: "ord-m2-l2", pageNumber: 3, paperSize: "F4", widthMm: 215, heightMm: 330, colorType: "FULL_COLOR", colorRatio: 0.18, leftMarginMm: 22, marginRisk: false },
+      { id: 4, orderId: "ord-m2-l2", pageNumber: 4, paperSize: "F4", widthMm: 215, heightMm: 330, colorType: "BW", colorRatio: 0, leftMarginMm: 22, marginRisk: false },
+      { id: 5, orderId: "ord-m2-l2", pageNumber: 5, paperSize: "A4", widthMm: 210, heightMm: 297, colorType: "BW", colorRatio: 0, leftMarginMm: 22, marginRisk: false },
+      { id: 6, orderId: "ord-m2-l2", pageNumber: 6, paperSize: "A4", widthMm: 210, heightMm: 297, colorType: "BW", colorRatio: 0, leftMarginMm: 22, marginRisk: false },
+    ],
+    machineJobs: [
+      { id: "mj1", orderId: "ord-m2-l2", machineType: "BW_PRINTER", pageRanges: "1, 4-6", paperSize: "A4 + F4", estimatedMinutes: 1, startAt: "2026-12-27T04:05:00.000Z", endAt: "2026-12-27T04:06:00.000Z", status: "QUEUED", isDelayed: false },
+      { id: "mj2", orderId: "ord-m2-l2", machineType: "COLOR_PRINTER", pageRanges: "2-3", paperSize: "A4 + F4", estimatedMinutes: 1, startAt: "2026-12-27T04:05:00.000Z", endAt: "2026-12-27T04:06:00.000Z", status: "QUEUED", isDelayed: false },
+      { id: "mj3", orderId: "ord-m2-l2", machineType: "BINDING_STATION", pageRanges: "1-6", paperSize: "A4 + F4", estimatedMinutes: 12, startAt: "2026-12-27T04:06:00.000Z", endAt: "2026-12-27T04:18:00.000Z", status: "QUEUED", isDelayed: false },
+    ],
+    traces: [],
+    waNotifications: [],
+    risks: [],
+    hitlDecisions: {
+      convertAccidentalColorToBw: false,
+      autoScaleNarrowMargin: true,
+      splitPaperTrays: true,
+      rushDecision: "REJECT_RUSH_TO_REGULAR",
+      overrideReason:
+        "Antrean order sebelumnya harus tetap tepat waktu sehingga permintaan kilat dialihkan ke jadwal reguler sesuai persetujuan pelanggan melalui telepon.",
+    },
+  };
+
+  const bytes = await generateWorkTicketPdf(rejectedRushOrder);
+  const loaded = await PDFDocument.load(bytes);
+  assert.equal(loaded.getPageCount(), 1);
+
+  const text = await extractTicketText(bytes);
+  // Header badge must be REGULER, not KILAT, when rush was rejected
+  assert.ok(text.includes("REGULER"));
+  assert.ok(!/\bKILAT\b/.test(text));
+  // Color printer card must carry auto-scale 94% and tray separation notes
+  assert.ok(text.includes("hal. warna margin sempit: 2"));
+  assert.ok(text.includes("Pisahkan tray kertas sesuai ukuran (A4 + F4) agar halaman warna tidak terpotong."));
 });

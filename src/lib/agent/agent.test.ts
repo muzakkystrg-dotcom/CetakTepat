@@ -313,10 +313,20 @@ const TEST_DB_PATH = join(tmpdir(), `cetaktepat-agent-test-${Date.now()}.db`);
 process.env.DATABASE_URL = `file:${TEST_DB_PATH}`;
 delete process.env.GEMINI_API_KEY;
 
-after(() => {
-  rmSync(TEST_DB_PATH, { force: true });
-  rmSync(`${TEST_DB_PATH}-shm`, { force: true });
-  rmSync(`${TEST_DB_PATH}-wal`, { force: true });
+after(async () => {
+  try {
+    const { closeLocalClient } = await import("../../db");
+    await closeLocalClient();
+  } catch {
+    // Ignore cleanup errors if DB was never opened.
+  }
+  for (const suffix of ["", "-shm", "-wal"]) {
+    try {
+      rmSync(`${TEST_DB_PATH}${suffix}`, { force: true });
+    } catch {
+      // Ignore Windows EBUSY cleanup edge cases.
+    }
+  }
 });
 
 test("HITL runner gates inventory, machine_jobs, and WA mutations until approve", async () => {
@@ -728,7 +738,7 @@ test("PATCH /api/pricing and /api/inventory reject negative/invalid values with 
       body: JSON.stringify({ sku: "KERTAS_F4", deltaQty: -99 }),
     }),
   );
-  assert.equal(overDeduct.status, 400);
+  assert.equal(overDeduct.status, 409);
 });
 
 test("F2 per-order auditQueueVersion handles 1-tab, reload fallback, and null payload", async () => {
@@ -862,4 +872,462 @@ test("F2 per-order auditQueueVersion handles 1-tab, reload fallback, and null pa
     { params: Promise.resolve({ id: orderC.order.id }) },
   );
   assert.equal(nullFreshRes.status, 200);
+});
+
+test("C-1 atomic locks block double-approve, approve+hold split-brain, and parallel over-deduct", async () => {
+  const { resetDemoDatabase } = await import("../../db/seed");
+  const { getDashboardState } = await import("../../db/queries");
+  const { runAuditAgent, approveOrder, holdOrder } = await import("./runner");
+
+  const ws1 = "ws-c1dbl01";
+  await resetDemoDatabase(ws1);
+  const oneA4 = makeInspection([makePage({ pageNumber: 1 })], "c1-dbl.pdf");
+  const audited1 = await runAuditAgent(
+    {
+      inspection: oneA4,
+      customerName: "Race Approve",
+      customerPhone: "0812-0000-6001",
+      bindingType: "LAKBAN",
+      coverColor: "NONE",
+      isRush: false,
+    },
+    ws1,
+  );
+  const doubleRes = await Promise.allSettled([
+    approveOrder(
+      audited1.order.id,
+      {
+        convertAccidentalColorToBw: false,
+        autoScaleNarrowMargin: false,
+        splitPaperTrays: false,
+        rushDecision: null,
+      },
+      { workspaceId: ws1, expectedQueueVersion: audited1.queueVersion },
+    ),
+    approveOrder(
+      audited1.order.id,
+      {
+        convertAccidentalColorToBw: false,
+        autoScaleNarrowMargin: false,
+        splitPaperTrays: false,
+        rushDecision: null,
+      },
+      { workspaceId: ws1, expectedQueueVersion: audited1.queueVersion },
+    ),
+  ]);
+  assert.equal(doubleRes.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal(doubleRes.filter((r) => r.status === "rejected").length, 1);
+  const s1 = await getDashboardState(ws1);
+  assert.equal(s1.inventory.find((i) => i.sku === "KERTAS_A4")!.stockQty, 499);
+  assert.equal(s1.waNotifications.filter((w) => w.orderId === audited1.order.id).length, 1);
+
+  // Split-brain: parallel approve + hold on same order -> exactly one wins.
+  const audited2 = await runAuditAgent(
+    {
+      inspection: oneA4,
+      customerName: "Race Split",
+      customerPhone: "0812-0000-6002",
+      bindingType: "LAKBAN",
+      coverColor: "NONE",
+      isRush: false,
+    },
+    ws1,
+  );
+  const splitRes = await Promise.allSettled([
+    approveOrder(
+      audited2.order.id,
+      {
+        convertAccidentalColorToBw: false,
+        autoScaleNarrowMargin: false,
+        splitPaperTrays: false,
+        rushDecision: null,
+      },
+      { workspaceId: ws1, expectedQueueVersion: audited2.queueVersion },
+    ),
+    holdOrder(audited2.order.id, "Race hold", {}, ws1, {
+      expectedQueueVersion: audited2.queueVersion,
+    }),
+  ]);
+  assert.equal(splitRes.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal(splitRes.filter((r) => r.status === "rejected").length, 1);
+
+  // Parallel over-deduct of limited F4 stock (10 sheets seeded; two 7-sheet F4 orders).
+  const ws2 = "ws-c1stk01";
+  await resetDemoDatabase(ws2);
+  const sevenF4 = makeInspection(
+    Array.from({ length: 7 }, (_, i) =>
+      makePage({ pageNumber: i + 1, paperSize: "F4", widthMm: 215, heightMm: 330 }),
+    ),
+    "seven-f4.pdf",
+  );
+  const [f4A, f4B] = [
+    await runAuditAgent(
+      {
+        inspection: sevenF4,
+        customerName: "F4 A",
+        customerPhone: "0812-0000-6003",
+        bindingType: "LAKBAN",
+        coverColor: "NONE",
+        isRush: false,
+      },
+      ws2,
+    ),
+    await runAuditAgent(
+      {
+        inspection: sevenF4,
+        customerName: "F4 B",
+        customerPhone: "0812-0000-6004",
+        bindingType: "LAKBAN",
+        coverColor: "NONE",
+        isRush: false,
+      },
+      ws2,
+    ),
+  ];
+  const stockRace = await Promise.allSettled([
+    approveOrder(
+      f4A.order.id,
+      { convertAccidentalColorToBw: false, autoScaleNarrowMargin: false, splitPaperTrays: false, rushDecision: null },
+      { workspaceId: ws2, expectedQueueVersion: f4A.queueVersion },
+    ),
+    approveOrder(
+      f4B.order.id,
+      { convertAccidentalColorToBw: false, autoScaleNarrowMargin: false, splitPaperTrays: false, rushDecision: null },
+      { workspaceId: ws2, expectedQueueVersion: f4B.queueVersion },
+    ),
+  ]);
+  assert.equal(stockRace.filter((r) => r.status === "fulfilled").length, 1);
+  const rejected = stockRace.find((r) => r.status === "rejected") as PromiseRejectedResult;
+  assert.equal((rejected.reason as { status?: number })?.status, 409);
+  const s2 = await getDashboardState(ws2);
+  assert.equal(s2.inventory.find((i) => i.sku === "KERTAS_F4")!.stockQty, 3);
+  assert.equal(s2.orders.filter((o) => o.id === f4A.order.id || o.id === f4B.order.id).filter((o) => o.status === "APPROVED").length, 1);
+});
+
+test("C-2, C-3, C-4 route guards enforce HITL WA gate, revision invalidation, and strict PDF schema", async () => {
+  const { NextRequest } = await import("next/server");
+  const { resetDemoDatabase } = await import("../../db/seed");
+  const { runAuditAgent, approveOrder } = await import("./runner");
+  const { POST: postWa } = await import("../../app/api/webhooks/whatsapp/route");
+  const { POST: postAudit } = await import("../../app/api/agent/audit/route");
+  const { PATCH: patchPricing } = await import("../../app/api/pricing/route");
+
+  const ws = "ws-c23401";
+  await resetDemoDatabase(ws);
+
+  const audited = await runAuditAgent(
+    {
+      inspection: makeInspection([makePage({ pageNumber: 1 })], "c2.pdf"),
+      customerName: "WA Gate",
+      customerPhone: "0812-0000-7001",
+      bindingType: "LAKBAN",
+      coverColor: "NONE",
+      isRush: false,
+    },
+    ws,
+  );
+
+  // C-2: WA webhook blocked while order is still AWAITING_APPROVAL.
+  const waBlocked = await postWa(
+    new NextRequest("http://localhost/api/webhooks/whatsapp", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({
+        orderId: audited.order.id,
+        recipientName: "WA Gate",
+        recipientPhone: "0812-0000-7001",
+        messageBody: "Pesan tidak sah sebelum approval",
+      }),
+    }),
+  );
+  assert.equal(waBlocked.status, 409);
+
+  // C-3: Concurrent pricing edit invalidates expectedQueueVersion via workspace_revisions.
+  const priceEdit = await patchPricing(
+    new NextRequest("http://localhost/api/pricing", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ ruleKey: "BW_A4", unitPrice: 350 }),
+    }),
+  );
+  assert.equal(priceEdit.status, 200);
+  await assert.rejects(
+    () =>
+      approveOrder(
+        audited.order.id,
+        { convertAccidentalColorToBw: false, autoScaleNarrowMargin: false, splitPaperTrays: false, rushDecision: null },
+        { workspaceId: ws, expectedQueueVersion: audited.queueVersion },
+      ),
+    (err: unknown) =>
+      (err as { status?: number; payload?: { code?: string } })?.status === 409 &&
+      (err as { payload?: { code?: string } })?.payload?.code === "QUEUE_VERSION_CONFLICT",
+  );
+
+  // C-4: Reject empty pages with pageCount 50, whitespace filename, duplicate pageNumber.
+  for (const badInspection of [
+    {
+      fileName: "empty.pdf",
+      fileSizeBytes: 100,
+      pageCount: 50,
+      paperSizes: ["A4"],
+      hasMixedPaperSizes: false,
+      bwPages: 50,
+      accidentalColorPages: 0,
+      fullColorPages: 0,
+      marginRiskPages: [],
+      pages: [],
+      inspectionMs: 1,
+    },
+    {
+      ...makeInspection([makePage({ pageNumber: 1 })]),
+      fileName: "   ",
+    },
+    {
+      ...makeInspection([makePage({ pageNumber: 1 }), makePage({ pageNumber: 1 })]),
+    },
+  ]) {
+    const res = await postAudit(
+      new NextRequest("http://localhost/api/agent/audit", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+        body: JSON.stringify({
+          inspection: badInspection,
+          customerName: "Bad",
+          customerPhone: "0812-0000-7002",
+          bindingType: "LAKBAN",
+          coverColor: "NONE",
+          isRush: false,
+        }),
+      }),
+    );
+    assert.equal(res.status, 400);
+  }
+});
+
+test("C-5 & M-1 scheduler honors IN_PROGRESS print job, excludes HELD orders, and checks rush deadline", () => {
+  const now = new Date("2026-12-27T05:00:00.000Z");
+  const at = (m: number) => new Date(now.getTime() + m * 60_000).toISOString();
+
+  // C-5: Order #CT-020 has BW IN_PROGRESS ending at +15m and BINDING QUEUED (4m, 15->19m).
+  // Rush order takes BW 15->16m and BINDING 16->20m, pushing #CT-020 binding to 20->24m (after IN_PROGRESS BW at 15m).
+  const resInProg = simulateMachineSchedule({
+    inspection: makeInspection([makePage({ pageNumber: 1, colorType: "BW" })]),
+    bindingType: "LAKBAN",
+    isRush: true,
+    existingOrders: [
+      { id: "o-ip", orderCode: "#CT-020", customerName: "InProg", deadlineAt: at(10), status: "APPROVED" },
+    ],
+    existingJobs: [
+      { id: "j-ip-bw", orderId: "o-ip", machineType: "BW_PRINTER", pageRanges: "1", paperSize: "A4", estimatedMinutes: 15, startAt: at(0), endAt: at(15), status: "IN_PROGRESS", isDelayed: false },
+      { id: "j-ip-bind", orderId: "o-ip", machineType: "BINDING_STATION", pageRanges: "1", paperSize: "A4", estimatedMinutes: 4, startAt: at(15), endAt: at(19), status: "QUEUED", isDelayed: false },
+    ],
+    now,
+    newOrderDeadlineAt: at(60),
+  });
+  assert.equal(resInProg.impactedOrders.length, 1);
+  assert.equal(resInProg.impactedOrders[0].newEndAt, at(24));
+  assert.equal(resInProg.impactedOrders[0].delayMinutes, 14);
+
+  // M-1: Order already past deadline but NOT shifted by a color-only rush job -> no phantom impact.
+  const resNoShift = simulateMachineSchedule({
+    inspection: makeInspection([makePage({ pageNumber: 1, colorType: "FULL_COLOR" })]),
+    bindingType: "NONE",
+    isRush: true,
+    existingOrders: [
+      { id: "o-ns", orderCode: "#CT-022", customerName: "NoShift", deadlineAt: at(10), status: "APPROVED" },
+    ],
+    existingJobs: [
+      { id: "j-ns-bw", orderId: "o-ns", machineType: "BW_PRINTER", pageRanges: "1", paperSize: "A4", estimatedMinutes: 15, startAt: at(0), endAt: at(15), status: "IN_PROGRESS", isDelayed: false },
+      { id: "j-ns-bind", orderId: "o-ns", machineType: "BINDING_STATION", pageRanges: "1", paperSize: "A4", estimatedMinutes: 4, startAt: at(15), endAt: at(19), status: "QUEUED", isDelayed: false },
+    ],
+    now,
+    newOrderDeadlineAt: at(60),
+  });
+  assert.equal(resNoShift.impactedOrders.length, 0);
+
+  // M-1: All existing orders HELD -> excluded completely.
+  const resHeld = simulateMachineSchedule({
+    inspection: makeInspection([makePage({ pageNumber: 1 })]),
+    bindingType: "LAKBAN",
+    isRush: false,
+    existingOrders: [
+      { id: "o-held", orderCode: "#CT-021", customerName: "Held", deadlineAt: at(10), status: "HELD" },
+    ],
+    existingJobs: [
+      { id: "j-held", orderId: "o-held", machineType: "BINDING_STATION", pageRanges: "1", paperSize: "A4", estimatedMinutes: 40, startAt: at(0), endAt: at(40), status: "QUEUED", isDelayed: false },
+    ],
+    now,
+  });
+  assert.equal(resHeld.estimatedFinishRegular, at(5));
+
+  // M-1: Impossible rush deadline flags hasConflict=true even without other orders.
+  const resTight = simulateMachineSchedule({
+    inspection: makeInspection([makePage({ pageNumber: 1 })]),
+    bindingType: "HARD_COVER",
+    isRush: true,
+    existingOrders: [],
+    existingJobs: [],
+    now,
+    newOrderDeadlineAt: at(10),
+  });
+  assert.equal(resTight.hasConflict, true);
+});
+
+test("H-2..H-10 & L-1 hardening: concurrent audits, bounds, hold stability, no phantom rush savings, cover fallback, range dash", async () => {
+  const { NextRequest } = await import("next/server");
+  const { resetDemoDatabase } = await import("../../db/seed");
+  const { runAuditAgent, approveOrder, holdOrder } = await import("./runner");
+  const { POST: postApprove } = await import("../../app/api/orders/[id]/approve/route");
+  const { PATCH: patchInventory } = await import("../../app/api/inventory/route");
+  const { PATCH: patchPricing } = await import("../../app/api/pricing/route");
+  const { resolveWorkspace } = await import("../workspace");
+  const { formatRupiah } = await import("../format");
+
+  // L-1: numeric en/em dash preserved as hyphen, NaN guarded.
+  assert.equal(stripMarkdown("Halaman 1–5 — *cek*"), "Halaman 1-5, cek");
+  assert.equal(formatRupiah(Number.NaN), "Rp0");
+
+  // H-8: malformed cookie percent-encoding issues fresh cookie instead of throwing.
+  const wsMalformed = resolveWorkspace(
+    new Request("http://localhost/api/state", {
+      headers: { cookie: "ct_workspace_id=%E0%A4%A" },
+    }),
+  );
+  assert.equal(wsMalformed.isNew, true);
+  assert.match(wsMalformed.workspaceId, /^ws-/);
+
+  const ws = "ws-hard001";
+  await resetDemoDatabase(ws);
+
+  // H-2: 3 concurrent audits allocate distinct sequential order codes without 500 UNIQUE.
+  const oneBw = makeInspection([makePage({ pageNumber: 1 })], "h2.pdf");
+  const concurrent = await Promise.all([
+    runAuditAgent({ inspection: oneBw, customerName: "U1", customerPhone: "0812-1", bindingType: "NONE", coverColor: "NONE", isRush: false }, ws),
+    runAuditAgent({ inspection: oneBw, customerName: "U2", customerPhone: "0812-2", bindingType: "NONE", coverColor: "NONE", isRush: false }, ws),
+    runAuditAgent({ inspection: oneBw, customerName: "U3", customerPhone: "0812-3", bindingType: "NONE", coverColor: "NONE", isRush: false }, ws),
+  ]);
+  assert.equal(new Set(concurrent.map((c) => c.order.orderCode)).size, 3);
+
+  // H-3/H-5/H-7/M-3: upper bounds, malformed JSON 400, insufficient deltaQty 409.
+  const badJson = await patchPricing(
+    new NextRequest("http://localhost/api/pricing", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: "{bad-json",
+    }),
+  );
+  assert.equal(badJson.status, 400);
+  const tooHighPrice = await patchPricing(
+    new NextRequest("http://localhost/api/pricing", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ ruleKey: "BW_A4", unitPrice: 99_000_000 }),
+    }),
+  );
+  assert.equal(tooHighPrice.status, 400);
+  const tooHighStock = await patchInventory(
+    new NextRequest("http://localhost/api/inventory", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ sku: "KERTAS_F4", stockQty: 2_000_000 }),
+    }),
+  );
+  assert.equal(tooHighStock.status, 400);
+  const insufficientDelta = await patchInventory(
+    new NextRequest("http://localhost/api/inventory", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ sku: "KERTAS_F4", deltaQty: -50 }),
+    }),
+  );
+  assert.equal(insufficientDelta.status, 409);
+
+  // H-6: HOLD_AND_WA rejected via /approve on non-rush order with 400.
+  const nonRushHold = await postApprove(
+    new NextRequest(`http://localhost/api/orders/${concurrent[0].order.id}/approve`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({
+        decisions: {
+          convertAccidentalColorToBw: false,
+          autoScaleNarrowMargin: false,
+          splitPaperTrays: false,
+          rushDecision: "HOLD_AND_WA",
+        },
+      }),
+    }),
+    { params: Promise.resolve({ id: concurrent[0].order.id }) },
+  );
+  assert.equal(nonRushHold.status, 400);
+
+  // H-10: explicit deadlineMinutesFromNow overrides "35 menit" in customerNote; SOFT_COVER + NONE defaults coverColor BIRU.
+  const auditedH10 = await runAuditAgent(
+    {
+      inspection: oneBw,
+      customerName: "H10 User",
+      customerPhone: "0812-10",
+      bindingType: "SOFT_COVER",
+      coverColor: "NONE",
+      isRush: false,
+      deadlineMinutesFromNow: 120,
+      customerNote: "tolong selesai 35 menit lagi ya",
+    },
+    ws,
+  );
+  assert.equal(auditedH10.order.coverColor, "BIRU");
+  const minsUntilDeadline = Math.round(
+    (Date.parse(auditedH10.order.deadlineAt) - Date.parse(auditedH10.order.createdAt)) / 60_000,
+  );
+  assert.ok(minsUntilDeadline >= 115 && minsUntilDeadline <= 125);
+
+  // H-9: REJECT_RUSH_TO_REGULAR removes rush fee from quoteStandard too (zero phantom Rp5.000 savings).
+  const rushOrder = await runAuditAgent(
+    {
+      inspection: oneBw,
+      customerName: "Rush Reject",
+      customerPhone: "0812-11",
+      bindingType: "NONE",
+      coverColor: "NONE",
+      isRush: true,
+    },
+    ws,
+  );
+  const rejectedRush = await approveOrder(
+    rushOrder.order.id,
+    {
+      convertAccidentalColorToBw: false,
+      autoScaleNarrowMargin: false,
+      splitPaperTrays: false,
+      rushDecision: "REJECT_RUSH_TO_REGULAR",
+    },
+    { workspaceId: ws, expectedQueueVersion: rushOrder.queueVersion },
+  );
+  assert.equal(rejectedRush.order.isRush, false);
+  assert.equal(rejectedRush.order.quoteStandard, rejectedRush.order.quoteFinal);
+  assert.equal(rejectedRush.order.savingsAmount, 0);
+
+  // H-6: holdOrder preserves audited quoteStandard despite later pricing edit (and checks stale version first).
+  const preHoldPrice = concurrent[1].order.quoteStandard;
+  const patchedPriceRes = await patchPricing(
+    new NextRequest("http://localhost/api/pricing", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ ruleKey: "BW_A4", unitPrice: 999 }),
+    }),
+  );
+  const patchedState = (await patchedPriceRes.json()) as { state: { queueVersion: string } };
+  await assert.rejects(
+    () => holdOrder(concurrent[1].order.id, "Stale hold", {}, ws),
+    (err: unknown) => (err as { status?: number })?.status === 409,
+  );
+  const heldStable = await holdOrder(
+    concurrent[1].order.id,
+    "Cek harga stabil",
+    {},
+    ws,
+    { expectedQueueVersion: patchedState.state.queueVersion },
+  );
+  assert.equal(heldStable.order.quoteStandard, preHoldPrice);
+  assert.equal(heldStable.order.quoteFinal, preHoldPrice);
+  assert.equal(heldStable.order.savingsAmount, 0);
 });

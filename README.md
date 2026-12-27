@@ -55,7 +55,9 @@ Mendukung dual driver Drizzle ORM: **SQLite/LibSQL lokal** (`src/db/local.ts`) d
 | `agent_traces` | Jejak eksekusi tool agen dan keputusan manusia per order |
 | `wa_notifications` | Riwayat simulasi webhook notifikasi WhatsApp |
 
-Skema migrasi tersedia di `drizzle/0000_init.sql` (inisialisasi bersih) dan `drizzle/0001_workspace_isolation.sql` (peningkatan skema lama ke isolasi workspace).
+Selain 7 tabel inti di atas, terdapat 2 tabel kunci konkurensi internal (`order_decisions` dan `workspace_revisions`) serta trigger `trg_inventory_non_negative` pada `inventory_items` untuk menjamin atomisitas persetujuan order dan mencegah stok negatif saat permintaan paralel di LibSQL lokal maupun Cloudflare D1.
+
+Skema migrasi tersedia di `drizzle/0000_init.sql` (inisialisasi bersih), `drizzle/0001_workspace_isolation.sql` (isolasi workspace), `drizzle/0002_audit_queue_version.sql` (kolom versi antrean per order), dan `drizzle/0003_atomicity_locks.sql` (tabel kunci atomik & trigger stok).
 
 ## 6. 3 Skenario Demo Sintetis
 

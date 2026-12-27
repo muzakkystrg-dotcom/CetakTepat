@@ -1,16 +1,27 @@
 import { and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { ensureSchema, getDb } from "@/db";
-import { getDashboardState } from "@/db/queries";
+import { executeAtomicBatch, getDb } from "@/db";
+import {
+  ensureWorkspaceSeeded,
+  getCurrentRevision,
+  getDashboardState,
+} from "@/db/queries";
 import { pricingRules } from "@/db/schema";
+import { isSqlConstraintError } from "@/lib/agent/tools";
+import { parseJsonBody } from "@/lib/http";
 import { resolveWorkspace } from "@/lib/workspace";
 
 export const dynamic = "force-dynamic";
 
 const pricingPatchSchema = z.object({
   ruleKey: z.string().min(1, "ruleKey wajib diisi."),
-  unitPrice: z.number().finite().int().nonnegative("Tarif tidak boleh negatif."),
+  unitPrice: z
+    .number()
+    .finite()
+    .int()
+    .min(0, "Tarif tidak boleh negatif.")
+    .max(10_000_000, "Tarif melebihi batas maksimum."),
 });
 
 export async function GET(req: NextRequest) {
@@ -32,25 +43,17 @@ export async function GET(req: NextRequest) {
 export async function PATCH(req: NextRequest) {
   const { workspaceId, applyCookie } = resolveWorkspace(req);
   try {
-    await ensureSchema();
-    const db = await getDb();
-    const body = await req.json();
-    const parsed = pricingPatchSchema.safeParse(body);
-    if (!parsed.success) {
-      return applyCookie(
-        NextResponse.json(
-          {
-            error: "Data pembaruan tarif tidak valid.",
-            issues: parsed.error.issues.map((i) => ({
-              path: i.path.join("."),
-              message: i.message,
-            })),
-          },
-          { status: 400 },
-        ),
-      );
+    const parsed = await parseJsonBody(
+      req,
+      pricingPatchSchema,
+      "Data pembaruan tarif tidak valid.",
+    );
+    if (!parsed.ok) {
+      return applyCookie(parsed.response);
     }
 
+    await ensureWorkspaceSeeded(workspaceId);
+    const db = await getDb();
     const [existing] = await db
       .select()
       .from(pricingRules)
@@ -70,15 +73,39 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
-    await db
-      .update(pricingRules)
-      .set({ unitPrice: parsed.data.unitPrice })
-      .where(
-        and(
-          eq(pricingRules.id, existing.id),
-          eq(pricingRules.workspaceId, workspaceId),
+    const nowIso = new Date().toISOString();
+    let updated = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const rev = await getCurrentRevision(workspaceId);
+      try {
+        await executeAtomicBatch([
+          {
+            sql: `UPDATE pricing_rules SET unit_price = ? WHERE id = ? AND workspace_id = ?`,
+            params: [parsed.data.unitPrice, existing.id, workspaceId],
+          },
+          {
+            sql: `INSERT INTO workspace_revisions (workspace_id, revision, updated_at) VALUES (?, ?, ?)`,
+            params: [workspaceId, rev + 1, nowIso],
+          },
+        ]);
+        updated = true;
+        break;
+      } catch (err) {
+        if (isSqlConstraintError(err, "workspace_revisions")) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    if (!updated) {
+      return applyCookie(
+        NextResponse.json(
+          { error: "Tarif sedang diperbarui secara bersamaan. Coba lagi." },
+          { status: 409 },
         ),
       );
+    }
 
     const state = await getDashboardState(workspaceId);
     const rule = state.pricingRules.find((r) => r.ruleKey === parsed.data.ruleKey);

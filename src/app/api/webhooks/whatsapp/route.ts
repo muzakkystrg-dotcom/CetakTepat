@@ -5,6 +5,7 @@ import { z } from "zod";
 import { ensureSchema, getDb } from "@/db";
 import { getDashboardState } from "@/db/queries";
 import { orders, waNotifications } from "@/db/schema";
+import { parseJsonBody } from "@/lib/http";
 import { resolveWorkspace } from "@/lib/workspace";
 
 export const dynamic = "force-dynamic";
@@ -35,27 +36,19 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const { workspaceId, applyCookie } = resolveWorkspace(req);
   try {
-    await ensureSchema();
-    const db = await getDb();
-    const body = await req.json();
-    const parsed = waSchema.safeParse(body);
-    if (!parsed.success) {
-      return applyCookie(
-        NextResponse.json(
-          {
-            error: "Payload notifikasi WA tidak valid.",
-            issues: parsed.error.issues.map((i) => ({
-              path: i.path.join("."),
-              message: i.message,
-            })),
-          },
-          { status: 400 },
-        ),
-      );
+    const parsed = await parseJsonBody(
+      req,
+      waSchema,
+      "Payload notifikasi WA tidak valid.",
+    );
+    if (!parsed.ok) {
+      return applyCookie(parsed.response);
     }
 
+    await ensureSchema();
+    const db = await getDb();
     const [orderRow] = await db
-      .select({ id: orders.id })
+      .select({ id: orders.id, status: orders.status })
       .from(orders)
       .where(
         and(eq(orders.id, parsed.data.orderId), eq(orders.workspaceId, workspaceId)),
@@ -66,6 +59,18 @@ export async function POST(req: NextRequest) {
         NextResponse.json(
           { error: "Order tidak ditemukan." },
           { status: 404 },
+        ),
+      );
+    }
+    // Enforce HITL gate: simulated WA messages may only be dispatched after operator Approve/Hold.
+    if (orderRow.status !== "APPROVED" && orderRow.status !== "HELD") {
+      return applyCookie(
+        NextResponse.json(
+          {
+            error:
+              "Notifikasi WA hanya boleh dikirim setelah order disetujui atau ditahan operator.",
+          },
+          { status: 409 },
         ),
       );
     }

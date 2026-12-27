@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
-import { ensureSchema, runAtomic } from "@/db";
-import { getDashboardState } from "@/db/queries";
+import {
+  ensureSchema,
+  executeAtomicBatch,
+  getDb,
+  type AtomicSqlStatement,
+} from "@/db";
+import { getCurrentRevision, getDashboardState } from "@/db/queries";
 import {
   agentTraces,
   inventoryItems,
@@ -12,6 +17,7 @@ import {
   waNotifications,
 } from "@/db/schema";
 import { BINDING_LABELS, DEFAULT_PRICING } from "../constants";
+import { formatRupiah } from "../format";
 import { DEFAULT_WORKSPACE_ID } from "../workspace";
 import type {
   BindingType,
@@ -41,14 +47,31 @@ import {
   type SimulateScheduleParams,
 } from "./scheduler";
 
-export { compressPageRanges, simulateMachineSchedule };
+export { compressPageRanges, formatRupiah, simulateMachineSchedule };
 
 export class AgentHttpError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
+}
+
+export function isSqlConstraintError(err: unknown, needle: string): boolean {
+  const parts: string[] = [];
+  let curr: unknown = err;
+  for (let i = 0; i < 4 && curr; i++) {
+    if (curr instanceof Error) {
+      parts.push(curr.message);
+      curr = (curr as { cause?: unknown }).cause;
+    } else {
+      parts.push(String(curr));
+      break;
+    }
+  }
+  return parts.join(" | ").toUpperCase().includes(needle.toUpperCase());
 }
 
 export interface ParsedCustomerNote {
@@ -84,10 +107,6 @@ export function stripThumbnails(inspection: PdfInspectionResult): PdfInspectionR
   };
 }
 
-export function formatRupiah(amount: number): string {
-  return `Rp${Math.round(amount).toLocaleString("id-ID")}`;
-}
-
 export function formatWibTime(isoString: string): string {
   const date = new Date(isoString);
   if (Number.isNaN(date.getTime())) return isoString;
@@ -111,6 +130,7 @@ export function parseCustomerNote(
     isRush: boolean;
     deadlineMinutesFromNow: number;
   },
+  options?: { allowDeadlineFromNote?: boolean },
 ): ParsedCustomerNote {
   const text = (note ?? "").trim();
   const hints: string[] = [];
@@ -152,8 +172,9 @@ export function parseCustomerNote(
   }
 
   let deadlineMinutesFromNow = fallback.deadlineMinutesFromNow;
+  const allowDeadlineFromNote = options?.allowDeadlineFromNote ?? true;
   const deadlineMatch = text.match(/\b(\d{1,3})\s*(?:menit|mnt)\s*(?:lagi)?\b/i);
-  if (deadlineMatch) {
+  if (allowDeadlineFromNote && deadlineMatch) {
     const parsed = Number.parseInt(deadlineMatch[1], 10);
     if (Number.isFinite(parsed) && parsed > 0) {
       deadlineMinutesFromNow = Math.min(1440, Math.max(5, parsed));
@@ -600,23 +621,39 @@ export function checkConsumableStock(
     });
   }
 
-  if (
-    (bindingType === "SOFT_COVER" || bindingType === "HARD_COVER") &&
-    coverColor !== "NONE"
-  ) {
-    const sku = `COVER_${coverColor}`;
-    const item = bySku.get(sku);
-    const available = item?.stockQty ?? 0;
-    const threshold = item?.lowStockThreshold ?? 5;
-    checks.push({
-      sku,
-      name: item?.name ?? `Cover Jilid ${coverColor}`,
-      required: 1,
-      available,
-      unit: item?.unit ?? "pcs",
-      sufficient: available >= 1,
-      lowStockAfter: available - 1 <= threshold,
-    });
+  if (bindingType === "SOFT_COVER" || bindingType === "HARD_COVER") {
+    if (coverColor !== "NONE") {
+      const sku = `COVER_${coverColor}`;
+      const item = bySku.get(sku);
+      const available = item?.stockQty ?? 0;
+      const threshold = item?.lowStockThreshold ?? 5;
+      checks.push({
+        sku,
+        name: item?.name ?? `Cover Jilid ${coverColor}`,
+        required: 1,
+        available,
+        unit: item?.unit ?? "pcs",
+        sufficient: available >= 1,
+        lowStockAfter: available - 1 <= threshold,
+      });
+    } else {
+      const covers = inventory
+        .filter((i) => i.category === "COVER")
+        .sort((a, b) => b.stockQty - a.stockQty);
+      const best = covers[0];
+      const sku = best?.sku ?? "COVER_BIRU";
+      const available = best?.stockQty ?? 0;
+      const threshold = best?.lowStockThreshold ?? 5;
+      checks.push({
+        sku,
+        name: best?.name ?? "Cover Jilid (warna belum dipilih)",
+        required: 1,
+        available,
+        unit: best?.unit ?? "pcs",
+        sufficient: available >= 1,
+        lowStockAfter: available - 1 <= threshold,
+      });
+    }
   }
 
   return checks;
@@ -681,7 +718,9 @@ export function sanitizeHitlDecisions(
       Boolean(decisions.autoScaleNarrowMargin),
     splitPaperTrays:
       context.hasMixedPaperSizes && Boolean(decisions.splitPaperTrays),
-    rushDecision: decisions.rushDecision ?? "ACCEPT_AND_PREEMPT",
+    rushDecision: context.isRush
+      ? (decisions.rushDecision ?? "ACCEPT_AND_PREEMPT")
+      : null,
     overrideReason: decisions.overrideReason?.trim() || undefined,
   };
 }
@@ -729,11 +768,12 @@ export function formatHumanDecisionSummary(
     : "Operator menyetujui order untuk langsung masuk antrean cetak.";
 }
 
-// Tool 7: commit_order_and_dispatch (atomic DB mutation post-HITL approval)
+// Tool 7: commit_order_and_dispatch (single atomic SQL batch post-HITL approval)
 export async function commitOrderAndDispatch(
   orderId: string,
   decisions: HitlDecisions,
   workspaceId: string = DEFAULT_WORKSPACE_ID,
+  options?: { expectedRevision?: number },
 ): Promise<{
   order: OrderWithDetails;
   waNotification: WaNotificationRecord;
@@ -744,233 +784,278 @@ export async function commitOrderAndDispatch(
   const now = new Date();
   now.setSeconds(0, 0);
 
-  let createdWaId = "";
+  const db = await getDb();
+  const [orderRow] = await db
+    .select()
+    .from(orders)
+    .where(and(eq(orders.id, orderId), eq(orders.workspaceId, workspaceId)))
+    .limit(1);
 
-  await runAtomic(async (tx) => {
-    const [orderRow] = await tx
+  if (!orderRow) {
+    throw new AgentHttpError(404, "Order tidak ditemukan.");
+  }
+  if (orderRow.status !== "AWAITING_APPROVAL") {
+    throw new AgentHttpError(
+      409,
+      `Order ${orderRow.orderCode} tidak dalam status menunggu persetujuan (status saat ini: ${orderRow.status}).`,
+    );
+  }
+
+  const [
+    pageRows,
+    invRows,
+    priceRows,
+    allOrderRows,
+    allJobRows,
+    traceRows,
+    currentRev,
+  ] = await Promise.all([
+    db
+      .select()
+      .from(orderPages)
+      .where(and(eq(orderPages.orderId, orderId), eq(orderPages.workspaceId, workspaceId))),
+    db.select().from(inventoryItems).where(eq(inventoryItems.workspaceId, workspaceId)),
+    db.select().from(pricingRules).where(eq(pricingRules.workspaceId, workspaceId)),
+    db
       .select()
       .from(orders)
-      .where(and(eq(orders.id, orderId), eq(orders.workspaceId, workspaceId)))
-      .limit(1);
+      .where(and(eq(orders.workspaceId, workspaceId), eq(orders.status, "APPROVED"))),
+    db.select().from(machineJobs).where(eq(machineJobs.workspaceId, workspaceId)),
+    db
+      .select()
+      .from(agentTraces)
+      .where(and(eq(agentTraces.orderId, orderId), eq(agentTraces.workspaceId, workspaceId))),
+    getCurrentRevision(workspaceId),
+  ]);
 
-    if (!orderRow) {
-      throw new AgentHttpError(404, `Order tidak ditemukan.`);
-    }
-    if (orderRow.status !== "AWAITING_APPROVAL") {
-      throw new AgentHttpError(
-        409,
-        `Order ${orderRow.orderCode} tidak dalam status menunggu persetujuan (status saat ini: ${orderRow.status}).`,
-      );
-    }
+  const sortedPages = [...pageRows].sort((a, b) => a.pageNumber - b.pageNumber);
+  const inspection = buildInspectionFromOrderPages(orderRow.fileName, sortedPages);
+  const bindingType = orderRow.bindingType as BindingType;
+  const coverColor = orderRow.coverColor as CoverColor;
+  const sanitized = sanitizeHitlDecisions(decisions, {
+    accidentalColorPages: inspection.accidentalColorPages,
+    marginRiskPagesCount: inspection.marginRiskPages.length,
+    bindingType,
+    hasMixedPaperSizes: inspection.hasMixedPaperSizes,
+    isRush: orderRow.isRush,
+  });
+  const effectivePreempt =
+    orderRow.isRush && sanitized.rushDecision === "ACCEPT_AND_PREEMPT";
 
-    const [
-      pageRows,
-      invRows,
-      priceRows,
-      allOrderRows,
-      allJobRows,
-      traceRows,
-    ] = await Promise.all([
-      tx
-        .select()
-        .from(orderPages)
-        .where(and(eq(orderPages.orderId, orderId), eq(orderPages.workspaceId, workspaceId))),
-      tx.select().from(inventoryItems).where(eq(inventoryItems.workspaceId, workspaceId)),
-      tx.select().from(pricingRules).where(eq(pricingRules.workspaceId, workspaceId)),
-      tx
-        .select()
-        .from(orders)
-        .where(and(eq(orders.workspaceId, workspaceId), eq(orders.status, "APPROVED"))),
-      tx.select().from(machineJobs).where(eq(machineJobs.workspaceId, workspaceId)),
-      tx
-        .select()
-        .from(agentTraces)
-        .where(and(eq(agentTraces.orderId, orderId), eq(agentTraces.workspaceId, workspaceId))),
-    ]);
+  // H-9: Dropping rush waives the rush fee from quoteStandard too, avoiding phantom savings.
+  const quote = calculatePrintQuote(
+    inspection,
+    priceRows,
+    bindingType,
+    effectivePreempt,
+    sanitized.convertAccidentalColorToBw,
+  );
+  const quoteStandard = quote.standardTotal;
+  const quoteFinal = sanitized.convertAccidentalColorToBw
+    ? quote.ecoTotal
+    : quote.standardTotal;
+  const savingsApplied =
+    quoteStandard === quoteFinal ? 0 : Math.max(0, quoteStandard - quoteFinal);
 
-    const sortedPages = [...pageRows].sort((a, b) => a.pageNumber - b.pageNumber);
-    const inspection = buildInspectionFromOrderPages(orderRow.fileName, sortedPages);
-    const bindingType = orderRow.bindingType as BindingType;
-    const coverColor = orderRow.coverColor as CoverColor;
-    const sanitized = sanitizeHitlDecisions(decisions, {
-      accidentalColorPages: inspection.accidentalColorPages,
-      marginRiskPagesCount: inspection.marginRiskPages.length,
-      bindingType,
-      hasMixedPaperSizes: inspection.hasMixedPaperSizes,
-      isRush: orderRow.isRush,
-    });
-    const effectivePreempt = orderRow.isRush && sanitized.rushDecision === "ACCEPT_AND_PREEMPT";
+  const invRecords: InventoryItemRecord[] = invRows.map((i) => ({
+    ...i,
+    category: i.category as "PAPER" | "COVER",
+  }));
+  const stockChecks = checkConsumableStock(
+    inspection,
+    bindingType,
+    coverColor,
+    invRecords,
+  );
 
-    const quote = calculatePrintQuote(
-      inspection,
-      priceRows,
-      bindingType,
-      effectivePreempt,
-      sanitized.convertAccidentalColorToBw,
-    );
-    const quoteFinal = sanitized.convertAccidentalColorToBw
-      ? quote.ecoTotal
-      : quote.standardTotal;
-    const savingsApplied = sanitized.convertAccidentalColorToBw
-      ? quote.savingsAmount
-      : 0;
-
-    const invRecords: InventoryItemRecord[] = invRows.map((i) => ({
-      ...i,
-      category: i.category as "PAPER" | "COVER",
+  const otherApprovedOrders = allOrderRows.filter((o) => o.id !== orderId);
+  const otherApprovedIds = new Set(otherApprovedOrders.map((o) => o.id));
+  const existingJobs: MachineJobRecord[] = allJobRows
+    .filter((j) => otherApprovedIds.has(j.orderId))
+    .map((j) => ({
+      ...j,
+      machineType: j.machineType as MachineType,
     }));
-    const stockChecks = checkConsumableStock(
-      inspection,
-      bindingType,
-      coverColor,
-      invRecords,
-    );
 
-    const otherApprovedOrders = allOrderRows.filter((o) => o.id !== orderId);
-    const otherApprovedIds = new Set(otherApprovedOrders.map((o) => o.id));
-    const existingJobs: MachineJobRecord[] = allJobRows
-      .filter((j) => otherApprovedIds.has(j.orderId))
-      .map((j) => ({
-        ...j,
-        machineType: j.machineType as MachineType,
-      }));
+  const scheduleParams: SimulateScheduleParams = {
+    inspection,
+    bindingType,
+    isRush: effectivePreempt,
+    convertAccidentalColorToBw: sanitized.convertAccidentalColorToBw,
+    existingJobs,
+    existingOrders: otherApprovedOrders.map((o) => ({
+      id: o.id,
+      orderCode: o.orderCode,
+      customerName: o.customerName,
+      deadlineAt: o.deadlineAt,
+      status: o.status,
+    })),
+    now,
+    newOrderDeadlineAt: orderRow.deadlineAt,
+  };
+  const { simulation, replannedExistingJobs } =
+    computeScheduleWithReplan(scheduleParams);
 
-    const scheduleParams: SimulateScheduleParams = {
-      inspection,
-      bindingType,
-      isRush: effectivePreempt,
-      convertAccidentalColorToBw: sanitized.convertAccidentalColorToBw,
-      existingJobs,
-      existingOrders: otherApprovedOrders.map((o) => ({
-        id: o.id,
-        orderCode: o.orderCode,
-        customerName: o.customerName,
-        deadlineAt: o.deadlineAt,
-        status: o.status,
-      })),
-      now,
-      newOrderDeadlineAt: orderRow.deadlineAt,
-    };
-    const { simulation, replannedExistingJobs } =
-      computeScheduleWithReplan(scheduleParams);
-
-    const selectedPlan = effectivePreempt && simulation.rushPlan
+  const selectedPlan =
+    effectivePreempt && simulation.rushPlan
       ? simulation.rushPlan
       : simulation.regularPlan;
-    const estimatedFinish = effectivePreempt && simulation.estimatedFinishRush
+  const estimatedFinish =
+    effectivePreempt && simulation.estimatedFinishRush
       ? simulation.estimatedFinishRush
       : simulation.estimatedFinishRegular;
 
-    if (effectivePreempt && replannedExistingJobs.length > 0) {
-      for (const updated of replannedExistingJobs) {
-        await tx
-          .update(machineJobs)
-          .set({
-            startAt: updated.startAt,
-            endAt: updated.endAt,
-            isDelayed: updated.isDelayed,
-          })
-          .where(and(eq(machineJobs.id, updated.id), eq(machineJobs.workspaceId, workspaceId)));
-      }
-    }
+  const maxStep = traceRows.reduce((acc, t) => Math.max(acc, t.stepIndex), 0);
+  const nowIso = new Date().toISOString();
+  const nextRevision = (options?.expectedRevision ?? currentRev) + 1;
+  const createdWaId = `wa-${randomUUID().slice(0, 8)}`;
 
-    if (selectedPlan.length > 0) {
-      await tx.insert(machineJobs).values(
-        selectedPlan.map((sub) => ({
-          id: `job-${randomUUID().slice(0, 8)}`,
-          workspaceId,
-          orderId,
-          machineType: sub.machineType,
-          pageRanges: sub.pageRanges,
-          paperSize: sub.paperSize,
-          estimatedMinutes: sub.estimatedMinutes,
-          startAt: sub.startAt,
-          endAt: sub.endAt,
-          status: "QUEUED",
-          isDelayed: false,
-        })),
-      );
-    }
+  const savingsSentence =
+    savingsApplied > 0
+      ? ` Hemat ${formatRupiah(savingsApplied)} dari konversi halaman link biru ke BW.`
+      : "";
+  const messageBody = `Halo ${orderRow.customerName}, pesanan ${orderRow.orderCode} (${orderRow.pageCount} hal. + ${BINDING_LABELS[bindingType]}) telah disetujui dan masuk antrean cetak. Total: ${formatRupiah(quoteFinal)}.${savingsSentence} Estimasi selesai: ${formatWibTime(estimatedFinish)}. Terima kasih!`;
 
-    const invBySku = new Map(invRows.map((item) => [item.sku, item]));
-    for (const check of stockChecks) {
-      const item = invBySku.get(check.sku);
-      if (!item) continue;
-      // Floor at 0 so an operator override never writes negative stock counts.
-      const nextQty = Math.max(0, item.stockQty - check.required);
-      await tx
-        .update(inventoryItems)
-        .set({ stockQty: nextQty })
-        .where(and(eq(inventoryItems.id, item.id), eq(inventoryItems.workspaceId, workspaceId)));
-    }
-
-    await tx
-      .update(orders)
-      .set({
-        status: "APPROVED",
+  const statements: AtomicSqlStatement[] = [
+    // Atomic decision lock prevents double-approve and approve+hold split-brain.
+    {
+      sql: `INSERT INTO order_decisions (order_id, workspace_id, decision, created_at) VALUES (?, ?, 'APPROVE', ?)`,
+      params: [orderId, workspaceId, nowIso],
+    },
+    // Optimistic revision lock rolls back entire batch if any concurrent queue/stock/price write committed.
+    {
+      sql: `INSERT INTO workspace_revisions (workspace_id, revision, updated_at) VALUES (?, ?, ?)`,
+      params: [workspaceId, nextRevision, nowIso],
+    },
+    {
+      sql: `UPDATE orders SET is_rush = ?, status = 'APPROVED', quote_standard = ?, quote_final = ?, savings_amount = ?, hitl_decisions_json = ? WHERE id = ? AND workspace_id = ? AND status = 'AWAITING_APPROVAL'`,
+      params: [
+        effectivePreempt ? 1 : 0,
+        quoteStandard,
         quoteFinal,
-        savingsAmount: savingsApplied,
-        hitlDecisionsJson: JSON.stringify(sanitized),
-      })
-      .where(and(eq(orders.id, orderId), eq(orders.workspaceId, workspaceId)));
+        savingsApplied,
+        JSON.stringify(sanitized),
+        orderId,
+        workspaceId,
+      ],
+    },
+  ];
 
-    const maxStep = traceRows.reduce((acc, t) => Math.max(acc, t.stepIndex), 0);
-    const nowIso = new Date().toISOString();
+  // Stock decrements are guarded by trg_inventory_non_negative (aborts entire batch on < 0).
+  for (const check of stockChecks) {
+    if (check.required <= 0) continue;
+    statements.push({
+      sql: `UPDATE inventory_items SET stock_qty = stock_qty - ? WHERE workspace_id = ? AND sku = ?`,
+      params: [check.required, workspaceId, check.sku],
+    });
+  }
 
-    await tx.insert(agentTraces).values([
-      {
-        id: `tr-${randomUUID().slice(0, 8)}`,
+  if (effectivePreempt && replannedExistingJobs.length > 0) {
+    for (const updated of replannedExistingJobs) {
+      statements.push({
+        sql: `UPDATE machine_jobs SET start_at = ?, end_at = ?, is_delayed = ? WHERE id = ? AND workspace_id = ?`,
+        params: [
+          updated.startAt,
+          updated.endAt,
+          updated.isDelayed ? 1 : 0,
+          updated.id,
+          workspaceId,
+        ],
+      });
+    }
+  }
+
+  for (const sub of selectedPlan) {
+    statements.push({
+      sql: `INSERT INTO machine_jobs (id, workspace_id, order_id, machine_type, page_ranges, paper_size, estimated_minutes, start_at, end_at, status, is_delayed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', 0)`,
+      params: [
+        `job-${randomUUID().slice(0, 8)}`,
         workspaceId,
         orderId,
-        stepIndex: maxStep + 1,
-        phase: "HUMAN_DECISION",
-        toolName: "human_approval_gate",
-        summary: formatHumanDecisionSummary(sanitized, {
+        sub.machineType,
+        sub.pageRanges,
+        sub.paperSize,
+        sub.estimatedMinutes,
+        sub.startAt,
+        sub.endAt,
+      ],
+    });
+  }
+
+  statements.push(
+    {
+      sql: `INSERT INTO agent_traces (id, workspace_id, order_id, step_index, phase, tool_name, summary, payload_json, duration_ms, created_at) VALUES (?, ?, ?, ?, 'HUMAN_DECISION', 'human_approval_gate', ?, ?, 0, ?)`,
+      params: [
+        `tr-${randomUUID().slice(0, 8)}`,
+        workspaceId,
+        orderId,
+        maxStep + 1,
+        formatHumanDecisionSummary(sanitized, {
           isRush: orderRow.isRush,
           accidentalColorCount: quote.accidentalColorCount,
         }),
-        payloadJson: JSON.stringify(sanitized),
-        durationMs: 0,
-        createdAt: nowIso,
-      },
-      {
-        id: `tr-${randomUUID().slice(0, 8)}`,
+        JSON.stringify(sanitized),
+        nowIso,
+      ],
+    },
+    {
+      sql: `INSERT INTO agent_traces (id, workspace_id, order_id, step_index, phase, tool_name, summary, payload_json, duration_ms, created_at) VALUES (?, ?, ?, ?, 'ACTION_EXECUTED', 'commit_order_and_dispatch', ?, ?, ?, ?)`,
+      params: [
+        `tr-${randomUUID().slice(0, 8)}`,
         workspaceId,
         orderId,
-        stepIndex: maxStep + 2,
-        phase: "ACTION_EXECUTED",
-        toolName: "commit_order_and_dispatch",
-        summary: `Tiket diterbitkan ke ${selectedPlan.length} mesin. Total final ${formatRupiah(quoteFinal)}, estimasi selesai ${formatWibTime(estimatedFinish)}.`,
-        payloadJson: JSON.stringify({
+        maxStep + 2,
+        `Tiket diterbitkan ke ${selectedPlan.length} mesin. Total final ${formatRupiah(quoteFinal)}, estimasi selesai ${formatWibTime(estimatedFinish)}.`,
+        JSON.stringify({
           quoteFinal,
           savingsApplied,
           machineJobsCreated: selectedPlan.length,
           impactedOrders: simulation.impactedOrders.length,
           stockDeducted: stockChecks.map((s) => ({ sku: s.sku, qty: s.required })),
         }),
-        durationMs: Date.now() - startedAt,
-        createdAt: nowIso,
-      },
-    ]);
+        Date.now() - startedAt,
+        nowIso,
+      ],
+    },
+    {
+      sql: `INSERT INTO wa_notifications (id, workspace_id, order_id, recipient_name, recipient_phone, message_body, webhook_status, sent_at) VALUES (?, ?, ?, ?, ?, ?, 'SIMULATED_SENT', ?)`,
+      params: [
+        createdWaId,
+        workspaceId,
+        orderId,
+        orderRow.customerName,
+        orderRow.customerPhone,
+        messageBody,
+        nowIso,
+      ],
+    },
+  );
 
-    const savingsSentence =
-      savingsApplied > 0
-        ? ` Hemat ${formatRupiah(savingsApplied)} dari konversi halaman link biru ke BW.`
-        : "";
-    const messageBody = `Halo ${orderRow.customerName}, pesanan ${orderRow.orderCode} (${orderRow.pageCount} hal. + ${BINDING_LABELS[bindingType]}) telah disetujui dan masuk antrean cetak. Total: ${formatRupiah(quoteFinal)}.${savingsSentence} Estimasi selesai: ${formatWibTime(estimatedFinish)}. Terima kasih!`;
-
-    createdWaId = `wa-${randomUUID().slice(0, 8)}`;
-    await tx.insert(waNotifications).values({
-      id: createdWaId,
-      workspaceId,
-      orderId,
-      recipientName: orderRow.customerName,
-      recipientPhone: orderRow.customerPhone,
-      messageBody,
-      webhookStatus: "SIMULATED_SENT",
-      sentAt: nowIso,
-    });
-  });
+  try {
+    await executeAtomicBatch(statements);
+  } catch (err) {
+    if (isSqlConstraintError(err, "INSUFFICIENT_STOCK")) {
+      throw new AgentHttpError(
+        409,
+        "Stok bahan baku tidak mencukupi untuk mencetak order ini. Restok bahan terlebih dahulu atau tahan order via WA.",
+        "INSUFFICIENT_STOCK",
+      );
+    }
+    if (isSqlConstraintError(err, "order_decisions")) {
+      throw new AgentHttpError(
+        409,
+        "Order ini sudah diproses oleh keputusan operator sebelumnya.",
+      );
+    }
+    if (isSqlConstraintError(err, "workspace_revisions")) {
+      throw new AgentHttpError(
+        409,
+        "Antrean mesin atau stok bahan berubah saat proses persetujuan.",
+        "QUEUE_VERSION_CONFLICT",
+      );
+    }
+    throw err;
+  }
 
   const state = await getDashboardState(workspaceId);
   const order = state.orders.find((o) => o.id === orderId);

@@ -1,19 +1,23 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { drizzle } from "drizzle-orm/d1";
-import type { AppDb } from "./local";
+import type { AppDb, AtomicBatchResult, AtomicSqlStatement } from "./local";
 import * as schema from "./schema";
 import { DROP_LEGACY_TABLES_STATEMENTS, SCHEMA_STATEMENTS } from "./schema-sql";
 
-export type { AppDb } from "./local";
+export type { AppDb, AtomicBatchResult, AtomicSqlStatement } from "./local";
 
 interface D1PreparedStatementLike {
   bind(...values: unknown[]): D1PreparedStatementLike;
   all<T = Record<string, unknown>>(): Promise<{ results?: T[] }>;
 }
 
+interface D1BatchItemResult {
+  meta?: { changes?: number };
+}
+
 interface D1DatabaseLike {
   prepare(query: string): D1PreparedStatementLike;
-  batch(statements: D1PreparedStatementLike[]): Promise<unknown[]>;
+  batch(statements: D1PreparedStatementLike[]): Promise<D1BatchItemResult[]>;
 }
 
 interface CloudflareEnvLike {
@@ -69,8 +73,26 @@ export async function ensureSchema(): Promise<void> {
 }
 
 export async function runAtomic<T>(fn: (tx: AppDb) => Promise<T>): Promise<T> {
-  // D1 does not support interactive SQL transactions; run statements directly on the isolate binding.
+  // D1 does not support interactive SQL transactions; use executeAtomicBatch for multi-write atomicity.
   return fn(await getDb());
+}
+
+export async function executeAtomicBatch(
+  statements: AtomicSqlStatement[],
+): Promise<AtomicBatchResult> {
+  if (statements.length === 0) return [];
+  const env = await getCloudflareEnv();
+  if (!env.DB) {
+    throw new Error("Cloudflare D1 binding 'DB' tidak ditemukan pada wrangler.jsonc.");
+  }
+  const results = await env.DB.batch(
+    statements.map((s) => env.DB!.prepare(s.sql).bind(...(s.params ?? []))),
+  );
+  return results.map((res) => ({ rowsAffected: res.meta?.changes ?? 0 }));
+}
+
+export async function closeLocalClient(): Promise<void> {
+  return;
 }
 
 export async function getRuntimeEnv(key: string): Promise<string | undefined> {

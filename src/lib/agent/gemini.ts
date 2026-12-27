@@ -23,6 +23,7 @@ const GEMINI_TIMEOUT_MS = 8000;
 
 export function stripMarkdown(text: string): string {
   return text
+    .replace(/(\d)\s*[–—]\s*(\d)/g, "$1-$2")
     .replace(/[—–]/g, ",")
     .replace(/^#{1,6}\s+/gm, "")
     .replace(/(\*\*|__|[*_`])/g, "")

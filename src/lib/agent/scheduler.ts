@@ -42,6 +42,7 @@ export interface ScheduleWithReplan {
   simulation: ScheduleSimulation;
   replannedExistingJobs: ReplannedMachineJob[];
   impactedOrderIds: Set<string>;
+  newOrderDelayMinutes: number;
 }
 
 const MS_PER_MIN = 60_000;
@@ -249,7 +250,7 @@ export function computeScheduleWithReplan(
       j.status !== "DONE" &&
       j.status !== "COMPLETED" &&
       j.status !== "CANCELLED" &&
-      (orderMap.size === 0 || orderMap.has(j.orderId)),
+      (existingOrders.length === 0 || orderMap.has(j.orderId)),
   );
   const inProgressJobs = activeJobs.filter((j) => j.status === "IN_PROGRESS");
   const queuedJobs = activeJobs.filter((j) => j.status !== "IN_PROGRESS");
@@ -268,6 +269,14 @@ export function computeScheduleWithReplan(
     regularBindTail,
   );
 
+  const newDeadlineMs = params.newOrderDeadlineAt
+    ? Date.parse(params.newOrderDeadlineAt)
+    : Number.NaN;
+  const regularSelfDelay =
+    Number.isFinite(newDeadlineMs) && regularResult.finishMs > newDeadlineMs
+      ? Math.max(1, Math.ceil((regularResult.finishMs - newDeadlineMs) / MS_PER_MIN))
+      : 0;
+
   if (!isRush) {
     return {
       simulation: {
@@ -278,6 +287,7 @@ export function computeScheduleWithReplan(
       },
       replannedExistingJobs: [],
       impactedOrderIds: new Set(),
+      newOrderDelayMinutes: regularSelfDelay,
     };
   }
 
@@ -332,6 +342,25 @@ export function computeScheduleWithReplan(
   const impactedOrders: DelayedOrderImpact[] = [];
   const impactedOrderIds = new Set<string>();
 
+  // Seed own printer completion times from IN_PROGRESS jobs so binding never overtakes running prints.
+  const inProgressBwEnd = new Map<string, number>();
+  const inProgressColorEnd = new Map<string, number>();
+  for (const job of inProgressJobs) {
+    const endMs = Date.parse(job.endAt);
+    if (!Number.isFinite(endMs)) continue;
+    if (job.machineType === "BW_PRINTER") {
+      inProgressBwEnd.set(
+        job.orderId,
+        Math.max(inProgressBwEnd.get(job.orderId) ?? 0, endMs),
+      );
+    } else if (job.machineType === "COLOR_PRINTER") {
+      inProgressColorEnd.set(
+        job.orderId,
+        Math.max(inProgressColorEnd.get(job.orderId) ?? 0, endMs),
+      );
+    }
+  }
+
   for (const orderId of queuedOrderIds) {
     const orderJobs = jobsByOrder.get(orderId) ?? [];
     const bwJob = orderJobs.find((j) => j.machineType === "BW_PRINTER");
@@ -339,9 +368,9 @@ export function computeScheduleWithReplan(
     const bindJob = orderJobs.find((j) => j.machineType === "BINDING_STATION");
 
     const updatesForOrder: ReplannedMachineJob[] = [];
-    let ownBwEndMs = 0;
-    let ownColorEndMs = 0;
-    let newOrderEndMs = 0;
+    let ownBwEndMs = inProgressBwEnd.get(orderId) ?? 0;
+    let ownColorEndMs = inProgressColorEnd.get(orderId) ?? 0;
+    let newOrderEndMs = Math.max(ownBwEndMs, ownColorEndMs);
 
     if (bwJob) {
       const startMs = rushBwTail;
@@ -394,7 +423,11 @@ export function computeScheduleWithReplan(
     const oldEndMs = orderOldBounds.get(orderId)?.lastEndMs ?? newOrderEndMs;
     if (orderMeta) {
       const deadlineMs = Date.parse(orderMeta.deadlineAt);
-      if (Number.isFinite(deadlineMs) && newOrderEndMs > deadlineMs) {
+      if (
+        Number.isFinite(deadlineMs) &&
+        newOrderEndMs > oldEndMs &&
+        newOrderEndMs > deadlineMs
+      ) {
         const delayMinutes = Math.max(
           1,
           Math.ceil((newOrderEndMs - deadlineMs) / MS_PER_MIN),
@@ -418,17 +451,23 @@ export function computeScheduleWithReplan(
     replannedExistingJobs.push(...updatesForOrder);
   }
 
+  const rushSelfDelay =
+    Number.isFinite(newDeadlineMs) && rushNew.finishMs > newDeadlineMs
+      ? Math.max(1, Math.ceil((rushNew.finishMs - newDeadlineMs) / MS_PER_MIN))
+      : 0;
+
   return {
     simulation: {
       regularPlan: regularResult.plan,
       rushPlan: rushNew.plan,
       impactedOrders,
-      hasConflict: impactedOrders.length > 0,
+      hasConflict: impactedOrders.length > 0 || rushSelfDelay > 0,
       estimatedFinishRegular: toIso(regularResult.finishMs),
       estimatedFinishRush: toIso(rushNew.finishMs),
     },
     replannedExistingJobs,
     impactedOrderIds,
+    newOrderDelayMinutes: rushSelfDelay,
   };
 }
 

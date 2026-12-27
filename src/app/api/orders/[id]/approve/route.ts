@@ -1,7 +1,11 @@
+import { and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { ensureSchema, getDb } from "@/db";
+import { orders } from "@/db/schema";
 import { approveOrder, holdOrder, QueueConflictError } from "@/lib/agent/runner";
 import { AgentHttpError } from "@/lib/agent/tools";
+import { parseJsonBody } from "@/lib/http";
 import { resolveWorkspace } from "@/lib/workspace";
 
 export const dynamic = "force-dynamic";
@@ -11,11 +15,9 @@ const approveSchema = z.object({
     convertAccidentalColorToBw: z.boolean(),
     autoScaleNarrowMargin: z.boolean(),
     splitPaperTrays: z.boolean(),
-    rushDecision: z.enum([
-      "ACCEPT_AND_PREEMPT",
-      "REJECT_RUSH_TO_REGULAR",
-      "HOLD_AND_WA",
-    ]),
+    rushDecision: z
+      .enum(["ACCEPT_AND_PREEMPT", "REJECT_RUSH_TO_REGULAR", "HOLD_AND_WA"])
+      .nullable(),
     overrideReason: z.string().max(500).optional(),
   }),
   expectedQueueVersion: z
@@ -32,26 +34,43 @@ export async function POST(
   const { workspaceId, applyCookie } = resolveWorkspace(req);
   try {
     const { id } = await context.params;
-    const body = await req.json();
-    const parsed = approveSchema.safeParse(body);
-    if (!parsed.success) {
-      return applyCookie(
-        NextResponse.json(
-          {
-            error: "Keputusan approval tidak valid.",
-            issues: parsed.error.issues.map((i) => ({
-              path: i.path.join("."),
-              message: i.message,
-            })),
-          },
-          { status: 400 },
-        ),
-      );
+    const parsed = await parseJsonBody(
+      req,
+      approveSchema,
+      "Keputusan approval tidak valid.",
+    );
+    if (!parsed.ok) {
+      return applyCookie(parsed.response);
     }
 
-    const { decisions, expectedQueueVersion } = parsed.data;
+    const { decisions } = parsed.data;
+    const expectedQueueVersion = parsed.data.expectedQueueVersion ?? undefined;
     if (decisions.rushDecision === "HOLD_AND_WA") {
-      const held = await holdOrder(id, decisions.overrideReason, decisions, workspaceId);
+      await ensureSchema();
+      const db = await getDb();
+      const [orderRow] = await db
+        .select({ id: orders.id, isRush: orders.isRush })
+        .from(orders)
+        .where(and(eq(orders.id, id), eq(orders.workspaceId, workspaceId)))
+        .limit(1);
+
+      if (!orderRow) {
+        return applyCookie(
+          NextResponse.json({ error: "Order tidak ditemukan." }, { status: 404 }),
+        );
+      }
+      if (!orderRow.isRush) {
+        return applyCookie(
+          NextResponse.json(
+            { error: "Gunakan endpoint tahan order (/hold) untuk order non-kilat." },
+            { status: 400 },
+          ),
+        );
+      }
+
+      const held = await holdOrder(id, decisions.overrideReason, decisions, workspaceId, {
+        expectedQueueVersion,
+      });
       return applyCookie(
         NextResponse.json({
           order: held.order,
@@ -72,7 +91,10 @@ export async function POST(
     }
     if (err instanceof AgentHttpError) {
       return applyCookie(
-        NextResponse.json({ error: err.message }, { status: err.status }),
+        NextResponse.json(
+          { error: err.message, ...(err.code ? { code: err.code } : {}) },
+          { status: err.status },
+        ),
       );
     }
     console.error("POST /api/orders/[id]/approve failed:", err);

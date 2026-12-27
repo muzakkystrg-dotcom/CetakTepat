@@ -121,7 +121,7 @@ export interface HitlDecisions {
   convertAccidentalColorToBw: boolean;
   autoScaleNarrowMargin: boolean;
   splitPaperTrays: boolean;
-  rushDecision: RushDecision;
+  rushDecision: RushDecision | null;
   overrideReason?: string;
 }
 

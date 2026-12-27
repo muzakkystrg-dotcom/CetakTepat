@@ -122,6 +122,7 @@ interface AuditWorkspaceProps {
   onOpenPagePreview: (page: PageInspection) => void;
   onOpenWa: (notification: WaNotificationRecord) => void;
   onJumpToQueue: () => void;
+  onJumpToInventory: () => void;
 }
 
 function getPhaseStyle(phase: TracePhase): { label: string; badgeCls: string; cardCls: string } {
@@ -287,6 +288,7 @@ export function AuditWorkspace({
   onOpenPagePreview,
   onOpenWa,
   onJumpToQueue,
+  onJumpToInventory,
 }: AuditWorkspaceProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -296,14 +298,12 @@ export function AuditWorkspace({
   const [dragError, setDragError] = useState<string | null>(null);
   const [deadlineDraft, setDeadlineDraft] = useState(String(form.deadlineMinutesFromNow));
   const [deadlineHint, setDeadlineHint] = useState<string | null>(null);
-  const [confirmShortStock, setConfirmShortStock] = useState(false);
 
   useEffect(() => {
     setDeadlineDraft(String(form.deadlineMinutesFromNow));
   }, [form.deadlineMinutesFromNow]);
 
   useEffect(() => {
-    setConfirmShortStock(false);
     setDeadlineHint(null);
   }, [activeOrder?.id, activeScenarioId]);
 
@@ -363,9 +363,23 @@ export function AuditWorkspace({
     );
   }, [displayInspection, effectiveBinding, effectiveDecisions.convertAccidentalColorToBw]);
 
-  const displayStandardTotal = activeOrder
-    ? activeOrder.quoteStandard
-    : (liveQuote?.standardTotal ?? 0);
+  const displayStandardTotal = useMemo(() => {
+    if (isLocked && activeOrder) return activeOrder.quoteStandard;
+    if (
+      effectiveIsRush &&
+      effectiveDecisions.rushDecision === "REJECT_RUSH_TO_REGULAR" &&
+      liveQuote
+    ) {
+      return liveQuote.standardTotal;
+    }
+    return activeOrder ? activeOrder.quoteStandard : (liveQuote?.standardTotal ?? 0);
+  }, [
+    isLocked,
+    activeOrder,
+    effectiveIsRush,
+    effectiveDecisions.rushDecision,
+    liveQuote,
+  ]);
 
   const displayFinalTotal = useMemo(() => {
     if (isLocked && activeOrder) return activeOrder.quoteFinal;
@@ -421,7 +435,7 @@ export function AuditWorkspace({
   const hasShortStock = Boolean(
     displayRisks.some((r) => r.code === "STOCK_INSUFFICIENT"),
   );
-  const needsShortStockConfirm =
+  const needsShortStockBlock =
     hasShortStock && activeOrder?.status === "AWAITING_APPROVAL";
   const rushConflict = Boolean(
     effectiveSchedule?.hasConflict ||
@@ -1495,23 +1509,28 @@ export function AuditWorkspace({
                         </label>
                       )}
 
-                      {needsShortStockConfirm && (
-                        <label
-                          htmlFor="hitl-confirm-short-stock"
-                          className="flex min-h-[44px] cursor-pointer items-start gap-2 rounded-[var(--radius-md)] border border-[var(--color-destructive-border)] bg-[var(--color-destructive-surface-subtle)] px-3 py-2 text-xs text-[var(--color-destructive-ink-strong)]"
+                      {needsShortStockBlock && (
+                        <div
+                          role="alert"
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--color-destructive-border)] bg-[var(--color-destructive-surface-subtle)] px-3 py-2 text-xs text-[var(--color-destructive-ink-strong)]"
                         >
-                          <input
-                            id="hitl-confirm-short-stock"
-                            name="confirmShortStock"
-                            type="checkbox"
-                            checked={confirmShortStock}
-                            onChange={(e) => setConfirmShortStock(e.target.checked)}
-                            className="mt-0.5 h-4 w-4 accent-[var(--color-destructive)]"
-                          />
-                          <span>
-                            <strong>Konfirmasi wajib:</strong> Saya paham stok bahan kurang dan akan melengkapi manual sebelum mencetak.
-                          </span>
-                        </label>
+                          <div className="flex items-start gap-2">
+                            <AlertTriangle
+                              aria-hidden="true"
+                              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-destructive)]"
+                            />
+                            <span>
+                              Stok bahan tidak mencukupi. Restok bahan di tab Stok &amp; Tarif terlebih dahulu atau klik Tahan &amp; kirim WA.
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={onJumpToInventory}
+                            className="inline-flex min-h-[44px] shrink-0 items-center rounded-[var(--radius-sm)] border border-[var(--color-destructive-border)] bg-white px-2.5 py-1 text-[11px] font-semibold text-[var(--color-destructive-ink)] hover:bg-[var(--color-destructive-soft)] sm:min-h-[30px]"
+                          >
+                            Buka Tab Stok
+                          </button>
+                        </div>
                       )}
                     </div>
 
@@ -1747,13 +1766,10 @@ export function AuditWorkspace({
                         </button>
                         <button
                           type="button"
-                          disabled={
-                            isCommitting ||
-                            (needsShortStockConfirm && !confirmShortStock)
-                          }
+                          disabled={isCommitting || needsShortStockBlock}
                           title={
-                            needsShortStockConfirm && !confirmShortStock
-                              ? "Centang konfirmasi stok bahan kurang terlebih dahulu"
+                            needsShortStockBlock
+                              ? "Stok bahan tidak mencukupi, restok terlebih dahulu atau tahan via WA"
                               : undefined
                           }
                           onClick={onApprove}

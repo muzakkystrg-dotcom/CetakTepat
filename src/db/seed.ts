@@ -1,16 +1,6 @@
-import { eq } from "drizzle-orm";
 import { DEFAULT_PRICING } from "../lib/constants";
 import { DEFAULT_WORKSPACE_ID } from "../lib/workspace";
-import { ensureSchema, getDb } from "./index";
-import {
-  agentTraces,
-  inventoryItems,
-  machineJobs,
-  orderPages,
-  orders,
-  pricingRules,
-  waNotifications,
-} from "./schema";
+import { ensureSchema, executeAtomicBatch, type AtomicSqlStatement } from "./index";
 
 function addMinutes(base: Date, minutes: number): string {
   return new Date(base.getTime() + minutes * 60_000).toISOString();
@@ -181,146 +171,70 @@ function buildSeededOrderTraces(params: {
   ];
 }
 
-export async function resetDemoDatabase(
-  workspaceId: string = DEFAULT_WORKSPACE_ID,
-): Promise<void> {
-  await ensureSchema();
-  const db = await getDb();
+function buildSeedStatements(
+  workspaceId: string,
+  mode: "reset" | "ignore",
+): AtomicSqlStatement[] {
   const pfx = workspaceId === DEFAULT_WORKSPACE_ID ? "" : `${workspaceId}__`;
+  const insertVerb = mode === "ignore" ? "INSERT OR IGNORE" : "INSERT";
+  const statements: AtomicSqlStatement[] = [];
 
-  // Delete only this workspace's rows in FK-safe child-first order.
-  await db.delete(waNotifications).where(eq(waNotifications.workspaceId, workspaceId));
-  await db.delete(agentTraces).where(eq(agentTraces.workspaceId, workspaceId));
-  await db.delete(machineJobs).where(eq(machineJobs.workspaceId, workspaceId));
-  await db.delete(orderPages).where(eq(orderPages.workspaceId, workspaceId));
-  await db.delete(orders).where(eq(orders.workspaceId, workspaceId));
-  await db.delete(inventoryItems).where(eq(inventoryItems.workspaceId, workspaceId));
-  await db.delete(pricingRules).where(eq(pricingRules.workspaceId, workspaceId));
-
-  await db.insert(pricingRules).values([
-    {
-      id: `${pfx}pr-bw-a4`,
-      workspaceId,
-      ruleKey: "BW_A4",
-      label: "Cetak Hitam-Putih A4",
-      unitPrice: DEFAULT_PRICING.BW_A4,
-    },
-    {
-      id: `${pfx}pr-bw-f4`,
-      workspaceId,
-      ruleKey: "BW_F4",
-      label: "Cetak Hitam-Putih F4/Folio",
-      unitPrice: DEFAULT_PRICING.BW_F4,
-    },
-    {
-      id: `${pfx}pr-color-a4`,
-      workspaceId,
-      ruleKey: "COLOR_A4",
-      label: "Cetak Warna A4",
-      unitPrice: DEFAULT_PRICING.COLOR_A4,
-    },
-    {
-      id: `${pfx}pr-color-f4`,
-      workspaceId,
-      ruleKey: "COLOR_F4",
-      label: "Cetak Warna F4/Folio",
-      unitPrice: DEFAULT_PRICING.COLOR_F4,
-    },
-    {
-      id: `${pfx}pr-bind-lakban`,
-      workspaceId,
-      ruleKey: "BINDING_LAKBAN",
-      label: "Jilid Lakban",
-      unitPrice: DEFAULT_PRICING.BINDING_LAKBAN,
-    },
-    {
-      id: `${pfx}pr-bind-soft`,
-      workspaceId,
-      ruleKey: "BINDING_SOFT_COVER",
-      label: "Jilid Soft Cover",
-      unitPrice: DEFAULT_PRICING.BINDING_SOFT_COVER,
-    },
-    {
-      id: `${pfx}pr-bind-hard`,
-      workspaceId,
-      ruleKey: "BINDING_HARD_COVER",
-      label: "Jilid Hard Cover",
-      unitPrice: DEFAULT_PRICING.BINDING_HARD_COVER,
-    },
-    {
-      id: `${pfx}pr-rush`,
-      workspaceId,
-      ruleKey: "RUSH_FEE",
-      label: "Biaya Prioritas Kilat",
-      unitPrice: DEFAULT_PRICING.RUSH_FEE,
-    },
-  ]);
-
-  await db.insert(inventoryItems).values([
-    {
-      id: `${pfx}inv-a4`,
-      workspaceId,
-      sku: "KERTAS_A4",
-      name: "Kertas HVS A4 80gsm",
-      category: "PAPER",
-      stockQty: 500,
-      unit: "lbr",
-      lowStockThreshold: 100,
-    },
-    {
-      id: `${pfx}inv-f4`,
-      workspaceId,
-      sku: "KERTAS_F4",
-      name: "Kertas HVS F4/Folio 80gsm",
-      category: "PAPER",
-      stockQty: 10,
-      unit: "lbr",
-      lowStockThreshold: 50,
-    },
-    {
-      id: `${pfx}inv-cov-biru`,
-      workspaceId,
-      sku: "COVER_BIRU",
-      name: "Cover Jilid Biru",
-      category: "COVER",
-      stockQty: 15,
-      unit: "pcs",
-      lowStockThreshold: 5,
-    },
-    {
-      id: `${pfx}inv-cov-merah`,
-      workspaceId,
-      sku: "COVER_MERAH",
-      name: "Cover Jilid Merah",
-      category: "COVER",
-      stockQty: 10,
-      unit: "pcs",
-      lowStockThreshold: 5,
-    },
-    {
-      id: `${pfx}inv-cov-hijau`,
-      workspaceId,
-      sku: "COVER_HIJAU",
-      name: "Cover Jilid Hijau",
-      category: "COVER",
-      stockQty: 8,
-      unit: "pcs",
-      lowStockThreshold: 5,
-    },
-    {
-      id: `${pfx}inv-cov-kuning`,
-      workspaceId,
-      sku: "COVER_KUNING",
-      name: "Cover Jilid Kuning",
-      category: "COVER",
-      stockQty: 6,
-      unit: "pcs",
-      lowStockThreshold: 5,
-    },
-  ]);
+  if (mode === "reset") {
+    statements.push(
+      { sql: "DELETE FROM wa_notifications WHERE workspace_id = ?", params: [workspaceId] },
+      { sql: "DELETE FROM agent_traces WHERE workspace_id = ?", params: [workspaceId] },
+      { sql: "DELETE FROM machine_jobs WHERE workspace_id = ?", params: [workspaceId] },
+      { sql: "DELETE FROM order_pages WHERE workspace_id = ?", params: [workspaceId] },
+      { sql: "DELETE FROM order_decisions WHERE workspace_id = ?", params: [workspaceId] },
+      { sql: "DELETE FROM orders WHERE workspace_id = ?", params: [workspaceId] },
+      { sql: "DELETE FROM inventory_items WHERE workspace_id = ?", params: [workspaceId] },
+      { sql: "DELETE FROM pricing_rules WHERE workspace_id = ?", params: [workspaceId] },
+      { sql: "DELETE FROM workspace_revisions WHERE workspace_id = ?", params: [workspaceId] },
+    );
+  }
 
   const now = new Date();
   now.setSeconds(0, 0);
+  const nowIso = now.toISOString();
+
+  statements.push({
+    sql: `${insertVerb} INTO workspace_revisions (workspace_id, revision, updated_at) VALUES (?, ?, ?)`,
+    params: [workspaceId, 1, nowIso],
+  });
+
+  const pricingRows = [
+    ["pr-bw-a4", "BW_A4", "Cetak Hitam-Putih A4", DEFAULT_PRICING.BW_A4],
+    ["pr-bw-f4", "BW_F4", "Cetak Hitam-Putih F4/Folio", DEFAULT_PRICING.BW_F4],
+    ["pr-color-a4", "COLOR_A4", "Cetak Warna A4", DEFAULT_PRICING.COLOR_A4],
+    ["pr-color-f4", "COLOR_F4", "Cetak Warna F4/Folio", DEFAULT_PRICING.COLOR_F4],
+    ["pr-bind-lakban", "BINDING_LAKBAN", "Jilid Lakban", DEFAULT_PRICING.BINDING_LAKBAN],
+    ["pr-bind-soft", "BINDING_SOFT_COVER", "Jilid Soft Cover", DEFAULT_PRICING.BINDING_SOFT_COVER],
+    ["pr-bind-hard", "BINDING_HARD_COVER", "Jilid Hard Cover", DEFAULT_PRICING.BINDING_HARD_COVER],
+    ["pr-rush", "RUSH_FEE", "Biaya Prioritas Kilat", DEFAULT_PRICING.RUSH_FEE],
+  ] as const;
+
+  for (const [id, ruleKey, label, unitPrice] of pricingRows) {
+    statements.push({
+      sql: `${insertVerb} INTO pricing_rules (id, workspace_id, rule_key, label, unit_price) VALUES (?, ?, ?, ?, ?)`,
+      params: [`${pfx}${id}`, workspaceId, ruleKey, label, unitPrice],
+    });
+  }
+
+  const invRows = [
+    ["inv-a4", "KERTAS_A4", "Kertas HVS A4 80gsm", "PAPER", 500, "lbr", 100],
+    ["inv-f4", "KERTAS_F4", "Kertas HVS F4/Folio 80gsm", "PAPER", 10, "lbr", 50],
+    ["inv-cov-biru", "COVER_BIRU", "Cover Jilid Biru", "COVER", 15, "pcs", 5],
+    ["inv-cov-merah", "COVER_MERAH", "Cover Jilid Merah", "COVER", 10, "pcs", 5],
+    ["inv-cov-hijau", "COVER_HIJAU", "Cover Jilid Hijau", "COVER", 8, "pcs", 5],
+    ["inv-cov-kuning", "COVER_KUNING", "Cover Jilid Kuning", "COVER", 6, "pcs", 5],
+  ] as const;
+
+  for (const [id, sku, name, category, stockQty, unit, threshold] of invRows) {
+    statements.push({
+      sql: `${insertVerb} INTO inventory_items (id, workspace_id, sku, name, category, stock_qty, unit, low_stock_threshold) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      params: [`${pfx}${id}`, workspaceId, sku, name, category, stockQty, unit, threshold],
+    });
+  }
 
   const ord012Id = `${pfx}ord-ct-012`;
   const ord013Id = `${pfx}ord-ct-013`;
@@ -330,26 +244,27 @@ export async function resetDemoDatabase(
   const created013 = new Date(now.getTime() - 16 * 60_000);
   const created014 = new Date(now.getTime() - 9 * 60_000);
 
-  // Seed 3 active orders queued across the 3 machines so Scenario 3 preempts #CT-014 past its deadline.
-  await db.insert(orders).values([
+  const nonRushDecisionsJson = JSON.stringify({
+    convertAccidentalColorToBw: false,
+    autoScaleNarrowMargin: false,
+    splitPaperTrays: false,
+    rushDecision: null,
+  });
+
+  const orderRows = [
     {
       id: ord012Id,
-      workspaceId,
-      orderCode: "#CT-012",
-      customerName: "Sari Wijaya",
-      customerPhone: "0812-0000-0102",
-      fileName: "makalah-ekonomi-sari.pdf",
-      pageCount: 28,
-      bindingType: "LAKBAN",
-      coverColor: "NONE",
-      isRush: false,
-      deadlineAt: addMinutes(now, 60),
-      customerNote: "Print BW biasa, jilid lakban hitam.",
-      status: "APPROVED",
-      quoteStandard: 12400,
-      quoteFinal: 12400,
-      savingsAmount: 0,
-      riskSummaryJson: JSON.stringify([
+      code: "#CT-012",
+      name: "Sari Wijaya",
+      phone: "0812-0000-0102",
+      file: "makalah-ekonomi-sari.pdf",
+      pages: 28,
+      binding: "LAKBAN",
+      cover: "NONE",
+      deadline: addMinutes(now, 60),
+      note: "Print BW biasa, jilid lakban hitam.",
+      quote: 12400,
+      risks: JSON.stringify([
         {
           id: "ok-ct-012",
           severity: "OK",
@@ -358,33 +273,21 @@ export async function resetDemoDatabase(
           detail: "Semua 28 halaman A4 BW dengan margin kiri aman (>= 20 mm).",
         },
       ]),
-      hitlDecisionsJson: JSON.stringify({
-        convertAccidentalColorToBw: false,
-        autoScaleNarrowMargin: false,
-        splitPaperTrays: false,
-        rushDecision: "ACCEPT_AND_PREEMPT",
-      }),
-      auditQueueVersion: null,
       createdAt: created012.toISOString(),
     },
     {
       id: ord013Id,
-      workspaceId,
-      orderCode: "#CT-013",
-      customerName: "Fajar Nugroho",
-      customerPhone: "0812-0000-0103",
-      fileName: "proposal-kkn-fajar.pdf",
-      pageCount: 16,
-      bindingType: "SOFT_COVER",
-      coverColor: "MERAH",
-      isRush: false,
-      deadlineAt: addMinutes(now, 50),
-      customerNote: "Soft cover merah, halaman grafik warna penuh tetap warna.",
-      status: "APPROVED",
-      quoteStandard: 21600,
-      quoteFinal: 21600,
-      savingsAmount: 0,
-      riskSummaryJson: JSON.stringify([
+      code: "#CT-013",
+      name: "Fajar Nugroho",
+      phone: "0812-0000-0103",
+      file: "proposal-kkn-fajar.pdf",
+      pages: 16,
+      binding: "SOFT_COVER",
+      cover: "MERAH",
+      deadline: addMinutes(now, 50),
+      note: "Soft cover merah, halaman grafik warna penuh tetap warna.",
+      quote: 21600,
+      risks: JSON.stringify([
         {
           id: "ok-ct-013",
           severity: "OK",
@@ -393,33 +296,21 @@ export async function resetDemoDatabase(
           detail: "12 hal. BW + 4 hal. warna penuh A4, margin aman.",
         },
       ]),
-      hitlDecisionsJson: JSON.stringify({
-        convertAccidentalColorToBw: false,
-        autoScaleNarrowMargin: false,
-        splitPaperTrays: false,
-        rushDecision: "ACCEPT_AND_PREEMPT",
-      }),
-      auditQueueVersion: null,
       createdAt: created013.toISOString(),
     },
     {
       id: ord014Id,
-      workspaceId,
-      orderCode: "#CT-014",
-      customerName: "Budi Santoso",
-      customerPhone: "0812-0000-0104",
-      fileName: "draft-skripsi-budi.pdf",
-      pageCount: 48,
-      bindingType: "SOFT_COVER",
-      coverColor: "BIRU",
-      isRush: false,
-      deadlineAt: addMinutes(now, 38),
-      customerNote: "Diambil sebelum bimbingan jam berikutnya.",
-      status: "APPROVED",
-      quoteStandard: 36000,
-      quoteFinal: 36000,
-      savingsAmount: 0,
-      riskSummaryJson: JSON.stringify([
+      code: "#CT-014",
+      name: "Budi Santoso",
+      phone: "0812-0000-0104",
+      file: "draft-skripsi-budi.pdf",
+      pages: 48,
+      binding: "SOFT_COVER",
+      cover: "BIRU",
+      deadline: addMinutes(now, 38),
+      note: "Diambil sebelum bimbingan jam berikutnya.",
+      quote: 36000,
+      risks: JSON.stringify([
         {
           id: "ok-ct-014",
           severity: "OK",
@@ -428,176 +319,135 @@ export async function resetDemoDatabase(
           detail: "40 hal. BW + 8 hal. warna penuh A4, margin aman.",
         },
       ]),
-      hitlDecisionsJson: JSON.stringify({
-        convertAccidentalColorToBw: false,
-        autoScaleNarrowMargin: false,
-        splitPaperTrays: false,
-        rushDecision: "ACCEPT_AND_PREEMPT",
-      }),
-      auditQueueVersion: null,
       createdAt: created014.toISOString(),
     },
-  ]);
+  ];
 
+  for (const o of orderRows) {
+    statements.push({
+      sql: `${insertVerb} INTO orders (
+        id, workspace_id, order_code, customer_name, customer_phone, file_name,
+        page_count, binding_type, cover_color, is_rush, deadline_at, customer_note,
+        status, quote_standard, quote_final, savings_amount, risk_summary_json,
+        hitl_decisions_json, audit_queue_version, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      params: [
+        o.id,
+        workspaceId,
+        o.code,
+        o.name,
+        o.phone,
+        o.file,
+        o.pages,
+        o.binding,
+        o.cover,
+        0,
+        o.deadline,
+        o.note,
+        "APPROVED",
+        o.quote,
+        o.quote,
+        0,
+        o.risks,
+        nonRushDecisionsJson,
+        null,
+        o.createdAt,
+      ],
+    });
+    statements.push({
+      sql: `${insertVerb} INTO order_decisions (order_id, workspace_id, decision, created_at) VALUES (?, ?, ?, ?)`,
+      params: [o.id, workspaceId, "APPROVED", o.createdAt],
+    });
+  }
+
+  // Only insert order_pages in reset mode or when seeding fresh workspace (ignore skips cleanly via explicit check or id-free insert).
   const seededPages = [
     ...Array.from({ length: 28 }, (_, idx) => ({
-      workspaceId,
       orderId: ord012Id,
       pageNumber: idx + 1,
-      paperSize: "A4",
-      widthMm: 210,
-      heightMm: 297,
       colorType: "BW",
       colorRatio: 0,
       leftMarginMm: 22,
-      marginRisk: false,
     })),
     ...Array.from({ length: 16 }, (_, idx) => {
       const page = idx + 1;
       const isColor = page >= 5 && page <= 8;
       return {
-        workspaceId,
         orderId: ord013Id,
         pageNumber: page,
-        paperSize: "A4",
-        widthMm: 210,
-        heightMm: 297,
         colorType: isColor ? "FULL_COLOR" : "BW",
         colorRatio: isColor ? 0.14 : 0,
         leftMarginMm: 21.5,
-        marginRisk: false,
       };
     }),
     ...Array.from({ length: 48 }, (_, idx) => {
       const page = idx + 1;
       const isColor = page >= 17 && page <= 24;
       return {
-        workspaceId,
         orderId: ord014Id,
         pageNumber: page,
-        paperSize: "A4",
-        widthMm: 210,
-        heightMm: 297,
         colorType: isColor ? "FULL_COLOR" : "BW",
         colorRatio: isColor ? 0.12 : 0,
         leftMarginMm: 22,
-        marginRisk: false,
       };
     }),
   ];
 
-  // Chunk inserts to stay under Cloudflare D1's 100 bind-parameter limit per statement (8 rows x 10 cols = 80).
-  for (let i = 0; i < seededPages.length; i += 8) {
-    await db.insert(orderPages).values(seededPages.slice(i, i + 8));
+  if (mode === "reset") {
+    for (const p of seededPages) {
+      statements.push({
+        sql: `INSERT INTO order_pages (
+          workspace_id, order_id, page_number, paper_size, width_mm, height_mm,
+          color_type, color_ratio, left_margin_mm, margin_risk
+        ) VALUES (?, ?, ?, 'A4', 210, 297, ?, ?, ?, 0)`,
+        params: [workspaceId, p.orderId, p.pageNumber, p.colorType, p.colorRatio, p.leftMarginMm],
+      });
+    }
+  } else {
+    for (const p of seededPages) {
+      statements.push({
+        sql: `INSERT INTO order_pages (
+          workspace_id, order_id, page_number, paper_size, width_mm, height_mm,
+          color_type, color_ratio, left_margin_mm, margin_risk
+        ) SELECT ?, ?, ?, 'A4', 210, 297, ?, ?, ?, 0
+          WHERE NOT EXISTS (
+            SELECT 1 FROM order_pages WHERE workspace_id = ? AND order_id = ? AND page_number = ?
+          )`,
+        params: [
+          workspaceId,
+          p.orderId,
+          p.pageNumber,
+          p.colorType,
+          p.colorRatio,
+          p.leftMarginMm,
+          workspaceId,
+          p.orderId,
+          p.pageNumber,
+        ],
+      });
+    }
   }
 
-  // Dependency-aware initial schedule across 3 machines.
-  await db.insert(machineJobs).values([
-    {
-      id: `${pfx}job-012-bw`,
-      workspaceId,
-      orderId: ord012Id,
-      machineType: "BW_PRINTER",
-      pageRanges: "1-28",
-      paperSize: "A4",
-      estimatedMinutes: 1,
-      startAt: addMinutes(now, 0),
-      endAt: addMinutes(now, 1),
-      status: "QUEUED",
-      isDelayed: false,
-    },
-    {
-      id: `${pfx}job-012-bind`,
-      workspaceId,
-      orderId: ord012Id,
-      machineType: "BINDING_STATION",
-      pageRanges: "1-28",
-      paperSize: "A4",
-      estimatedMinutes: 4,
-      startAt: addMinutes(now, 1),
-      endAt: addMinutes(now, 5),
-      status: "QUEUED",
-      isDelayed: false,
-    },
-    {
-      id: `${pfx}job-013-bw`,
-      workspaceId,
-      orderId: ord013Id,
-      machineType: "BW_PRINTER",
-      pageRanges: "1-4, 9-16",
-      paperSize: "A4",
-      estimatedMinutes: 1,
-      startAt: addMinutes(now, 1),
-      endAt: addMinutes(now, 2),
-      status: "QUEUED",
-      isDelayed: false,
-    },
-    {
-      id: `${pfx}job-013-color`,
-      workspaceId,
-      orderId: ord013Id,
-      machineType: "COLOR_PRINTER",
-      pageRanges: "5-8",
-      paperSize: "A4",
-      estimatedMinutes: 1,
-      startAt: addMinutes(now, 0),
-      endAt: addMinutes(now, 1),
-      status: "QUEUED",
-      isDelayed: false,
-    },
-    {
-      id: `${pfx}job-013-bind`,
-      workspaceId,
-      orderId: ord013Id,
-      machineType: "BINDING_STATION",
-      pageRanges: "1-16",
-      paperSize: "A4",
-      estimatedMinutes: 12,
-      startAt: addMinutes(now, 5),
-      endAt: addMinutes(now, 17),
-      status: "QUEUED",
-      isDelayed: false,
-    },
-    {
-      id: `${pfx}job-014-bw`,
-      workspaceId,
-      orderId: ord014Id,
-      machineType: "BW_PRINTER",
-      pageRanges: "1-16, 25-48",
-      paperSize: "A4",
-      estimatedMinutes: 1,
-      startAt: addMinutes(now, 2),
-      endAt: addMinutes(now, 3),
-      status: "QUEUED",
-      isDelayed: false,
-    },
-    {
-      id: `${pfx}job-014-color`,
-      workspaceId,
-      orderId: ord014Id,
-      machineType: "COLOR_PRINTER",
-      pageRanges: "17-24",
-      paperSize: "A4",
-      estimatedMinutes: 1,
-      startAt: addMinutes(now, 1),
-      endAt: addMinutes(now, 2),
-      status: "QUEUED",
-      isDelayed: false,
-    },
-    {
-      id: `${pfx}job-014-bind`,
-      workspaceId,
-      orderId: ord014Id,
-      machineType: "BINDING_STATION",
-      pageRanges: "1-48",
-      paperSize: "A4",
-      estimatedMinutes: 12,
-      startAt: addMinutes(now, 17),
-      endAt: addMinutes(now, 29),
-      status: "QUEUED",
-      isDelayed: false,
-    },
-  ]);
+  const jobRows = [
+    ["job-012-bw", ord012Id, "BW_PRINTER", "1-28", "A4", 1, addMinutes(now, 0), addMinutes(now, 1)],
+    ["job-012-bind", ord012Id, "BINDING_STATION", "1-28", "A4", 4, addMinutes(now, 1), addMinutes(now, 5)],
+    ["job-013-bw", ord013Id, "BW_PRINTER", "1-4, 9-16", "A4", 1, addMinutes(now, 1), addMinutes(now, 2)],
+    ["job-013-color", ord013Id, "COLOR_PRINTER", "5-8", "A4", 1, addMinutes(now, 0), addMinutes(now, 1)],
+    ["job-013-bind", ord013Id, "BINDING_STATION", "1-16", "A4", 12, addMinutes(now, 5), addMinutes(now, 17)],
+    ["job-014-bw", ord014Id, "BW_PRINTER", "1-16, 25-48", "A4", 1, addMinutes(now, 2), addMinutes(now, 3)],
+    ["job-014-color", ord014Id, "COLOR_PRINTER", "17-24", "A4", 1, addMinutes(now, 1), addMinutes(now, 2)],
+    ["job-014-bind", ord014Id, "BINDING_STATION", "1-48", "A4", 12, addMinutes(now, 17), addMinutes(now, 29)],
+  ] as const;
+
+  for (const [id, orderId, machineType, pageRanges, paperSize, estMin, startAt, endAt] of jobRows) {
+    statements.push({
+      sql: `${insertVerb} INTO machine_jobs (
+        id, workspace_id, order_id, machine_type, page_ranges, paper_size,
+        estimated_minutes, start_at, end_at, status, is_delayed
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', 0)`,
+      params: [`${pfx}${id}`, workspaceId, orderId, machineType, pageRanges, paperSize, estMin, startAt, endAt],
+    });
+  }
 
   const seededTraces = [
     ...buildSeededOrderTraces({
@@ -661,22 +511,57 @@ export async function resetDemoDatabase(
     }),
   ];
 
-  // Chunk trace inserts (10 rows x 10 cols = 100 params max on D1).
-  for (let i = 0; i < seededTraces.length; i += 8) {
-    await db.insert(agentTraces).values(seededTraces.slice(i, i + 8));
+  for (const t of seededTraces) {
+    statements.push({
+      sql: `${insertVerb} INTO agent_traces (
+        id, workspace_id, order_id, step_index, phase, tool_name,
+        summary, payload_json, duration_ms, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      params: [
+        t.id,
+        t.workspaceId,
+        t.orderId,
+        t.stepIndex,
+        t.phase,
+        t.toolName,
+        t.summary,
+        t.payloadJson,
+        t.durationMs,
+        t.createdAt,
+      ],
+    });
   }
 
-  await db.insert(waNotifications).values([
-    {
-      id: `${pfx}wa-seed-012`,
+  statements.push({
+    sql: `${insertVerb} INTO wa_notifications (
+      id, workspace_id, order_id, recipient_name, recipient_phone,
+      message_body, webhook_status, sent_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    params: [
+      `${pfx}wa-seed-012`,
       workspaceId,
-      orderId: ord012Id,
-      recipientName: "Sari Wijaya",
-      recipientPhone: "0812-0000-0102",
-      messageBody:
-        "Halo Sari Wijaya, pesanan #CT-012 (28 hal. A4 BW + Jilid Lakban) telah disetujui dan masuk antrean cetak. Total: Rp12.400. Terima kasih!",
-      webhookStatus: "SIMULATED_SENT",
-      sentAt: addMinutes(now, -20),
-    },
-  ]);
+      ord012Id,
+      "Sari Wijaya",
+      "0812-0000-0102",
+      "Halo Sari Wijaya, pesanan #CT-012 (28 hal. A4 BW + Jilid Lakban) telah disetujui dan masuk antrean cetak. Total: Rp12.400. Terima kasih!",
+      "SIMULATED_SENT",
+      addMinutes(now, -20),
+    ],
+  });
+
+  return statements;
+}
+
+export async function resetDemoDatabase(
+  workspaceId: string = DEFAULT_WORKSPACE_ID,
+): Promise<void> {
+  await ensureSchema();
+  await executeAtomicBatch(buildSeedStatements(workspaceId, "reset"));
+}
+
+export async function seedWorkspaceIfEmpty(
+  workspaceId: string = DEFAULT_WORKSPACE_ID,
+): Promise<void> {
+  await ensureSchema();
+  await executeAtomicBatch(buildSeedStatements(workspaceId, "ignore"));
 }

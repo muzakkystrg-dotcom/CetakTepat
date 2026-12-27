@@ -1,4 +1,12 @@
-import { index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import {
+  index,
+  integer,
+  primaryKey,
+  real,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from "drizzle-orm/sqlite-core";
 
 export const orders = sqliteTable(
   "orders",
@@ -137,4 +145,25 @@ export const waNotifications = sqliteTable(
     sentAt: text("sent_at").notNull(),
   },
   (table) => [index("wa_notifications_ws_idx").on(table.workspaceId)],
+);
+
+export const orderDecisions = sqliteTable(
+  "order_decisions",
+  {
+    orderId: text("order_id").primaryKey(),
+    workspaceId: text("workspace_id").notNull(),
+    decision: text("decision").notNull(),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [index("order_decisions_ws_idx").on(table.workspaceId)],
+);
+
+export const workspaceRevisions = sqliteTable(
+  "workspace_revisions",
+  {
+    workspaceId: text("workspace_id").notNull(),
+    revision: integer("revision").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.workspaceId, table.revision] })],
 );

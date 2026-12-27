@@ -61,7 +61,7 @@ const DEFAULT_DECISIONS: HitlDecisions = {
   convertAccidentalColorToBw: true,
   autoScaleNarrowMargin: true,
   splitPaperTrays: true,
-  rushDecision: "ACCEPT_AND_PREEMPT",
+  rushDecision: null,
   overrideReason: "",
 };
 
@@ -367,9 +367,12 @@ export function CetakTepatApp() {
           autoScaleNarrowMargin:
             inspection.marginRiskPages.length > 0 && formInput.bindingType !== "NONE",
           splitPaperTrays: inspection.hasMixedPaperSizes,
-          rushDecision: data.schedule?.hasConflict
-            ? "HOLD_AND_WA"
-            : "ACCEPT_AND_PREEMPT",
+          rushDecision:
+            formInput.isRush || data.schedule?.hasConflict
+              ? data.schedule?.hasConflict
+                ? "HOLD_AND_WA"
+                : "ACCEPT_AND_PREEMPT"
+              : null,
           overrideReason: "",
         });
         showToast(
@@ -480,6 +483,65 @@ export function CetakTepatApp() {
     showToast("info", "Form siap untuk order baru. Data order sebelumnya tetap tersimpan.");
   }, [navigate, showToast]);
 
+  const applyQueueConflict = useCallback(
+    (
+      order: OrderWithDetails,
+      sanitizedDecisions: HitlDecisions,
+      data: Partial<QueueConflictPayload> & { error?: string },
+      actionLabel: "Setujui" | "Tahan",
+    ) => {
+      if (!data.refreshed) return;
+      const prevMeta = orderMetas[order.id];
+      const prevSchedule = prevMeta?.schedule ?? extractScheduleFromOrder(order);
+      const isRushAccept =
+        order.isRush && sanitizedDecisions.rushDecision === "ACCEPT_AND_PREEMPT";
+      const previousFinishAt =
+        (isRushAccept
+          ? prevSchedule?.estimatedFinishRush
+          : prevSchedule?.estimatedFinishRegular) ??
+        prevSchedule?.estimatedFinishRegular ??
+        undefined;
+      const newFinishAt =
+        (isRushAccept
+          ? data.refreshed.schedule.estimatedFinishRush
+          : data.refreshed.schedule.estimatedFinishRegular) ??
+        data.refreshed.schedule.estimatedFinishRegular;
+
+      const nextVersion =
+        data.currentQueueVersion ?? data.refreshed.state.queueVersion ?? null;
+      setDashboard(data.refreshed.state);
+      if (nextVersion) {
+        setOrderQueueVersions((prev) => ({ ...prev, [order.id]: nextVersion }));
+      }
+      setOrderMetas((prev) => ({
+        ...prev,
+        [order.id]: {
+          ...prev[order.id],
+          stockChecks: data.refreshed?.stockChecks,
+          schedule: data.refreshed?.schedule,
+          refreshedRisks: data.refreshed?.risks,
+          previousFinishAt,
+        },
+      }));
+
+      const etaShiftNote =
+        previousFinishAt &&
+        newFinishAt &&
+        formatTimeWib(previousFinishAt) !== formatTimeWib(newFinishAt)
+          ? ` Estimasi selesai diperbarui: ${formatTimeWib(previousFinishAt)} WIB → ${formatTimeWib(newFinishAt)} WIB.`
+          : newFinishAt
+            ? ` Estimasi selesai terbaru: ${formatTimeWib(newFinishAt)} WIB.`
+            : "";
+      const msg = `${
+        data.error ||
+        "Antrean mesin atau stok bahan telah berubah sejak audit dijalankan."
+      }${etaShiftNote} Tinjau ulang lalu klik ${actionLabel} lagi.`;
+      setOrderConflictMessages((prev) => ({ ...prev, [order.id]: msg }));
+      showToast("error", msg);
+    },
+    [orderMetas, showToast],
+  );
+
   const handleApprove = useCallback(async () => {
     if (!activeOrder) return;
     setIsCommitting(true);
@@ -514,53 +576,19 @@ export function CetakTepatApp() {
         error?: string;
       };
       if (res.status === 409 && data.code === "QUEUE_VERSION_CONFLICT" && data.refreshed) {
-        const prevMeta = orderMetas[activeOrder.id];
-        const prevSchedule = prevMeta?.schedule ?? extractScheduleFromOrder(activeOrder);
-        const isRushAccept =
-          activeOrder.isRush &&
-          sanitizedDecisions.rushDecision === "ACCEPT_AND_PREEMPT";
-        const previousFinishAt =
-          (isRushAccept
-            ? prevSchedule?.estimatedFinishRush
-            : prevSchedule?.estimatedFinishRegular) ??
-          prevSchedule?.estimatedFinishRegular ??
-          undefined;
-        const newFinishAt =
-          (isRushAccept
-            ? data.refreshed.schedule.estimatedFinishRush
-            : data.refreshed.schedule.estimatedFinishRegular) ??
-          data.refreshed.schedule.estimatedFinishRegular;
-
-        const nextVersion =
-          data.currentQueueVersion ?? data.refreshed.state.queueVersion ?? null;
-        setDashboard(data.refreshed.state);
-        if (nextVersion) {
-          setOrderQueueVersions((prev) => ({ ...prev, [activeOrder.id]: nextVersion }));
-        }
-        setOrderMetas((prev) => ({
-          ...prev,
-          [activeOrder.id]: {
-            ...prev[activeOrder.id],
-            stockChecks: data.refreshed?.stockChecks,
-            schedule: data.refreshed?.schedule,
-            refreshedRisks: data.refreshed?.risks,
-            previousFinishAt,
-          },
-        }));
-
-        const etaShiftNote =
-          previousFinishAt &&
-          newFinishAt &&
-          formatTimeWib(previousFinishAt) !== formatTimeWib(newFinishAt)
-            ? ` Estimasi selesai diperbarui: ${formatTimeWib(previousFinishAt)} WIB → ${formatTimeWib(newFinishAt)} WIB.`
-            : newFinishAt
-              ? ` Estimasi selesai terbaru: ${formatTimeWib(newFinishAt)} WIB.`
-              : "";
-        const msg = `${
+        applyQueueConflict(activeOrder, sanitizedDecisions, data, "Setujui");
+        return;
+      }
+      if (res.status === 409 && (data.code as string) === "INSUFFICIENT_STOCK") {
+        void fetch("/api/state", { cache: "no-store" })
+          .then((r) => (r.ok ? (r.json() as Promise<DashboardState>) : null))
+          .then((fresh) => {
+            if (fresh) setDashboard(fresh);
+          })
+          .catch(() => undefined);
+        const msg =
           data.error ||
-          "Antrean mesin atau stok bahan telah berubah sejak audit dijalankan."
-        }${etaShiftNote} Tinjau ulang lalu klik Setujui lagi.`;
-        setOrderConflictMessages((prev) => ({ ...prev, [activeOrder.id]: msg }));
+          "Stok bahan baku tidak mencukupi. Restok bahan di tab Stok & Tarif atau tahan order via WA.";
         showToast("error", msg);
         return;
       }
@@ -602,7 +630,7 @@ export function CetakTepatApp() {
     } finally {
       setIsCommitting(false);
     }
-  }, [activeInspection, activeOrder, decisions, navigate, orderMetas, orderQueueVersions, showToast]);
+  }, [activeInspection, activeOrder, applyQueueConflict, decisions, navigate, orderQueueVersions, showToast]);
 
   const handleHold = useCallback(async () => {
     if (!activeOrder) return;
@@ -613,23 +641,41 @@ export function CetakTepatApp() {
         activeOrder,
         activeInspection,
       );
+      const expectedVersion =
+        orderQueueVersions[activeOrder.id] ??
+        activeOrder.auditQueueVersion ??
+        undefined;
+      const bodyPayload: {
+        reason: string;
+        decisions: HitlDecisions;
+        expectedQueueVersion?: string;
+      } = {
+        reason:
+          sanitizedDecisions.overrideReason ||
+          "Operator menahan order untuk konfirmasi mahasiswa via WA.",
+        decisions: sanitizedDecisions,
+      };
+      if (typeof expectedVersion === "string" && expectedVersion.length > 0) {
+        bodyPayload.expectedQueueVersion = expectedVersion;
+      }
       const res = await fetch(`/api/orders/${activeOrder.id}/hold`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          reason:
-            sanitizedDecisions.overrideReason ||
-            "Operator menahan order untuk konfirmasi mahasiswa via WA.",
-          decisions: sanitizedDecisions,
-        }),
+        body: JSON.stringify(bodyPayload),
       });
-      const data = (await res.json()) as {
-        order: OrderWithDetails;
+      const data = (await res.json()) as Partial<QueueConflictPayload> & {
+        order?: OrderWithDetails;
         waNotification?: WaNotificationRecord;
-        state: DashboardState;
+        state?: DashboardState;
         error?: string;
       };
-      if (!res.ok) throw new Error(humanizeRequestError("Penahanan order", data.error));
+      if (res.status === 409 && data.code === "QUEUE_VERSION_CONFLICT" && data.refreshed) {
+        applyQueueConflict(activeOrder, sanitizedDecisions, data, "Tahan");
+        return;
+      }
+      if (!res.ok || !data.order || !data.state) {
+        throw new Error(humanizeRequestError("Penahanan order", data.error));
+      }
       setDashboard(data.state);
       const heldId = data.order.id;
       setOrderQueueVersions((prev) => {
@@ -658,7 +704,7 @@ export function CetakTepatApp() {
     } finally {
       setIsCommitting(false);
     }
-  }, [activeInspection, activeOrder, decisions, navigate, showToast]);
+  }, [activeInspection, activeOrder, applyQueueConflict, decisions, navigate, orderQueueVersions, showToast]);
 
   const handleConfirmResetDemo = useCallback(async () => {
     setIsResetting(true);
@@ -976,6 +1022,7 @@ export function CetakTepatApp() {
                 onOpenPagePreview={setPreviewPage}
                 onOpenWa={setWaPreview}
                 onJumpToQueue={() => handleTabChange("queue")}
+                onJumpToInventory={() => navigate("inventory", null)}
               />
             )}
 

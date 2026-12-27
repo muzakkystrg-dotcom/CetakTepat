@@ -1,7 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
-import { ensureSchema, getDb, runAtomic } from "@/db";
-import { computeQueueVersion, getDashboardState, hashQueueState } from "@/db/queries";
+import {
+  ensureSchema,
+  executeAtomicBatch,
+  getDb,
+  type AtomicSqlStatement,
+} from "@/db";
+import {
+  computeQueueVersion,
+  ensureWorkspaceSeeded,
+  getCurrentRevision,
+  getDashboardState,
+  hashQueueState,
+} from "@/db/queries";
 import {
   agentTraces,
   inventoryItems,
@@ -9,7 +20,6 @@ import {
   orderPages,
   orders,
   pricingRules,
-  waNotifications,
 } from "@/db/schema";
 import { BINDING_LABELS, PIPELINE_STEPS } from "../constants";
 import type {
@@ -44,6 +54,7 @@ import {
   formatRupiah,
   formatWibTime,
   inspectPdfDocumentTool,
+  isSqlConstraintError,
   parseCustomerNote,
   sanitizeHitlDecisions,
   stripThumbnails,
@@ -52,7 +63,7 @@ import {
 export class QueueConflictError extends AgentHttpError {
   payload: QueueConflictPayload;
   constructor(payload: QueueConflictPayload) {
-    super(409, payload.error);
+    super(409, payload.error, "QUEUE_VERSION_CONFLICT");
     this.payload = payload;
   }
 }
@@ -105,23 +116,147 @@ function generateNextOrderCode(existingCodes: string[]): string {
   return `#CT-${String(maxNum + 1).padStart(3, "0")}`;
 }
 
+async function buildConflictPayload(params: {
+  orderId: string;
+  workspaceId: string;
+  expectedQueueVersion: string;
+  decisions: Partial<HitlDecisions>;
+}): Promise<QueueConflictPayload> {
+  const { orderId, workspaceId, expectedQueueVersion, decisions } = params;
+  const db = await getDb();
+  const [orderRow] = await db
+    .select()
+    .from(orders)
+    .where(and(eq(orders.id, orderId), eq(orders.workspaceId, workspaceId)))
+    .limit(1);
+
+  if (!orderRow) {
+    throw new AgentHttpError(404, "Order tidak ditemukan.");
+  }
+  if (orderRow.status !== "AWAITING_APPROVAL") {
+    throw new AgentHttpError(
+      409,
+      `Order ${orderRow.orderCode} tidak dalam status menunggu persetujuan (status saat ini: ${orderRow.status}).`,
+    );
+  }
+
+  const [pageRows, invRows, priceRows, approvedOrderRows, jobRows] =
+    await Promise.all([
+      db
+        .select()
+        .from(orderPages)
+        .where(and(eq(orderPages.orderId, orderId), eq(orderPages.workspaceId, workspaceId))),
+      db.select().from(inventoryItems).where(eq(inventoryItems.workspaceId, workspaceId)),
+      db.select().from(pricingRules).where(eq(pricingRules.workspaceId, workspaceId)),
+      db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.workspaceId, workspaceId), eq(orders.status, "APPROVED"))),
+      db.select().from(machineJobs).where(eq(machineJobs.workspaceId, workspaceId)),
+    ]);
+
+  const sortedPages = [...pageRows].sort((a, b) => a.pageNumber - b.pageNumber);
+  const inspection = buildInspectionFromOrderPages(orderRow.fileName, sortedPages);
+  const bindingType = orderRow.bindingType as BindingType;
+  const coverColor = orderRow.coverColor as CoverColor;
+  const sanitized = sanitizeHitlDecisions(decisions, {
+    accidentalColorPages: inspection.accidentalColorPages,
+    marginRiskPagesCount: inspection.marginRiskPages.length,
+    bindingType,
+    hasMixedPaperSizes: inspection.hasMixedPaperSizes,
+    isRush: orderRow.isRush,
+  });
+  const effectivePreempt =
+    orderRow.isRush && sanitized.rushDecision === "ACCEPT_AND_PREEMPT";
+
+  const quote = calculatePrintQuote(
+    inspection,
+    priceRows,
+    bindingType,
+    effectivePreempt,
+    sanitized.convertAccidentalColorToBw,
+  );
+  const invRecords: InventoryItemRecord[] = invRows.map((i) => ({
+    ...i,
+    category: i.category as "PAPER" | "COVER",
+  }));
+  const stockChecks = checkConsumableStock(
+    inspection,
+    bindingType,
+    coverColor,
+    invRecords,
+  );
+
+  const otherApprovedOrders = approvedOrderRows.filter((o) => o.id !== orderId);
+  const otherApprovedIds = new Set(otherApprovedOrders.map((o) => o.id));
+  const existingJobs: MachineJobRecord[] = jobRows
+    .filter((j) => otherApprovedIds.has(j.orderId))
+    .map((j) => ({
+      ...j,
+      machineType: j.machineType as MachineType,
+    }));
+
+  const now = new Date();
+  now.setSeconds(0, 0);
+  const schedule = simulateMachineSchedule({
+    inspection,
+    bindingType,
+    isRush: effectivePreempt,
+    convertAccidentalColorToBw: sanitized.convertAccidentalColorToBw,
+    existingJobs,
+    existingOrders: otherApprovedOrders.map((o) => ({
+      id: o.id,
+      orderCode: o.orderCode,
+      customerName: o.customerName,
+      deadlineAt: o.deadlineAt,
+      status: o.status,
+    })),
+    now,
+    newOrderDeadlineAt: orderRow.deadlineAt,
+  });
+  const risks = detectPrintRisks(inspection, bindingType, stockChecks, schedule);
+  const state = await getDashboardState(workspaceId);
+
+  return {
+    error:
+      "Antrean mesin atau stok bahan telah berubah sejak audit dijalankan. Tinjau ulang estimasi selesai dan stok terbaru sebelum menyetujui.",
+    code: "QUEUE_VERSION_CONFLICT",
+    currentQueueVersion: state.queueVersion,
+    expectedQueueVersion,
+    refreshed: {
+      quote,
+      stockChecks,
+      risks,
+      schedule,
+      state,
+    },
+  };
+}
+
 export async function runAuditAgent(
   input: AuditAgentInput,
   workspaceId: string = DEFAULT_WORKSPACE_ID,
 ): Promise<AuditAgentOutput> {
-  await ensureSchema();
+  await ensureWorkspaceSeeded(workspaceId);
   const db = await getDb();
   const now = new Date();
   now.setSeconds(0, 0);
 
-  const [existingOrders, existingJobRows, invRows, priceRows] = await Promise.all([
-    db.select().from(orders).where(eq(orders.workspaceId, workspaceId)),
-    db.select().from(machineJobs).where(eq(machineJobs.workspaceId, workspaceId)),
-    db.select().from(inventoryItems).where(eq(inventoryItems.workspaceId, workspaceId)),
-    db.select().from(pricingRules).where(eq(pricingRules.workspaceId, workspaceId)),
-  ]);
+  const [existingOrders, existingJobRows, invRows, priceRows, revision] =
+    await Promise.all([
+      db.select().from(orders).where(eq(orders.workspaceId, workspaceId)),
+      db.select().from(machineJobs).where(eq(machineJobs.workspaceId, workspaceId)),
+      db.select().from(inventoryItems).where(eq(inventoryItems.workspaceId, workspaceId)),
+      db.select().from(pricingRules).where(eq(pricingRules.workspaceId, workspaceId)),
+      getCurrentRevision(workspaceId),
+    ]);
 
-  const auditQueueVersion = hashQueueState(existingJobRows, invRows, priceRows);
+  const auditQueueVersion = hashQueueState(
+    existingJobRows,
+    invRows,
+    priceRows,
+    revision,
+  );
 
   const inventory: InventoryItemRecord[] = invRows.map((i) => ({
     ...i,
@@ -136,6 +271,8 @@ export async function runAuditAgent(
       machineType: j.machineType as MachineType,
     }));
 
+  const hasExplicitDeadline =
+    input.deadlineMinutesFromNow !== undefined || input.deadlineAt !== undefined;
   const defaultDeadlineMinutes =
     input.deadlineMinutesFromNow ??
     (input.deadlineAt
@@ -167,12 +304,16 @@ export async function runAuditAgent(
 
   // Follow canonical PIPELINE_STEPS[0..5] order 1-to-1.
   const t1 = Date.now();
-  const parsed = parseCustomerNote(input.customerNote ?? "", {
-    bindingType: input.bindingType,
-    coverColor: input.coverColor,
-    isRush: input.isRush,
-    deadlineMinutesFromNow: defaultDeadlineMinutes,
-  });
+  const parsed = parseCustomerNote(
+    input.customerNote ?? "",
+    {
+      bindingType: input.bindingType,
+      coverColor: input.coverColor,
+      isRush: input.isRush,
+      deadlineMinutesFromNow: defaultDeadlineMinutes,
+    },
+    { allowDeadlineFromNote: !hasExplicitDeadline },
+  );
 
   const geminiResult = await parseNoteWithGemini(input.customerNote ?? "");
   let engineUsed: "gemini" | "deterministic" = geminiResult.engineUsed;
@@ -183,10 +324,17 @@ export async function runAuditAgent(
     input.bindingType !== "NONE"
       ? input.bindingType
       : (geminiResult.noteHints?.bindingType ?? parsed.bindingType);
-  const effectiveCover =
+  let effectiveCover =
     input.coverColor !== "NONE"
       ? input.coverColor
       : (geminiResult.noteHints?.coverColor ?? parsed.coverColor);
+  // H-10: ensure cover bindings resolve a concrete cover SKU for stock check and deduction.
+  if (
+    (effectiveBinding === "SOFT_COVER" || effectiveBinding === "HARD_COVER") &&
+    effectiveCover === "NONE"
+  ) {
+    effectiveCover = "BIRU";
+  }
   const effectiveRush =
     input.isRush || parsed.isRush || Boolean(geminiResult.noteHints?.isRush);
   const effectiveDeadlineAt =
@@ -232,6 +380,10 @@ export async function runAuditAgent(
     parsed.preferEcoBw,
   );
   const displayedFinal = parsed.preferEcoBw ? quote.ecoTotal : quote.standardTotal;
+  const displayedSavings =
+    quote.standardTotal === displayedFinal
+      ? 0
+      : Math.max(0, quote.standardTotal - displayedFinal);
   pushTrace(
     "TOOL_CALL",
     PIPELINE_STEPS[2].toolName,
@@ -289,7 +441,9 @@ export async function runAuditAgent(
     "TOOL_CALL",
     PIPELINE_STEPS[4].toolName,
     schedule.hasConflict
-      ? `KONFLIK: order kilat menggeser ${schedule.impactedOrders.map((i) => `${i.orderCode} (+${i.delayMinutes}m)`).join(", ")}.`
+      ? schedule.impactedOrders.length > 0
+        ? `KONFLIK: order kilat menggeser ${schedule.impactedOrders.map((i) => `${i.orderCode} (+${i.delayMinutes}m)`).join(", ")}.`
+        : `KONFLIK: deadline target terlalu mepet untuk jadwal kilat (selesai ${formatWibTime(schedule.estimatedFinishRush ?? schedule.estimatedFinishRegular)}).`
       : `Simulasi 3 mesin: ${planSummary}. Selesai ${formatWibTime(effectiveRush && schedule.estimatedFinishRush ? schedule.estimatedFinishRush : schedule.estimatedFinishRegular)}.`,
     schedule,
     Date.now() - t5,
@@ -315,7 +469,8 @@ export async function runAuditAgent(
   );
 
   const orderId = `ord-${randomUUID().slice(0, 8)}`;
-  const orderCode = generateNextOrderCode(existingOrders.map((o) => o.orderCode));
+  let candidateCodes = existingOrders.map((o) => o.orderCode);
+  let orderCode = generateNextOrderCode(candidateCodes);
 
   const ecoHint =
     quote.accidentalColorCount > 0 && quote.savingsAmount > 0
@@ -352,66 +507,93 @@ export async function runAuditAgent(
     0,
   );
 
-  // Persist order, pages, and traces ONLY; inventory, machine_jobs, and WA remain untouched until HITL approve.
+  // H-2: retry atomic batch insert on concurrent order_code collision.
   const createdAt = new Date().toISOString();
-  await runAtomic(async (tx) => {
-    await tx.insert(orders).values({
-      id: orderId,
-      workspaceId,
-      orderCode,
-      customerName: input.customerName.trim(),
-      customerPhone: input.customerPhone.trim(),
-      fileName: safeInspection.fileName,
-      pageCount: metrics.pageCount,
-      bindingType: effectiveBinding,
-      coverColor: effectiveCover,
-      isRush: effectiveRush,
-      deadlineAt: effectiveDeadlineAt,
-      customerNote: (input.customerNote ?? "").trim(),
-      status: "AWAITING_APPROVAL",
-      quoteStandard: quote.standardTotal,
-      quoteFinal: displayedFinal,
-      savingsAmount: quote.savingsAmount,
-      riskSummaryJson: JSON.stringify(risks),
-      hitlDecisionsJson: null,
-      auditQueueVersion,
-      createdAt,
-    });
+  let inserted = false;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const statements: AtomicSqlStatement[] = [
+      {
+        sql: `INSERT INTO orders (id, workspace_id, order_code, customer_name, customer_phone, file_name, page_count, binding_type, cover_color, is_rush, deadline_at, customer_note, status, quote_standard, quote_final, savings_amount, risk_summary_json, hitl_decisions_json, audit_queue_version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AWAITING_APPROVAL', ?, ?, ?, ?, NULL, ?, ?)`,
+        params: [
+          orderId,
+          workspaceId,
+          orderCode,
+          input.customerName.trim(),
+          input.customerPhone.trim(),
+          safeInspection.fileName,
+          metrics.pageCount,
+          effectiveBinding,
+          effectiveCover,
+          effectiveRush ? 1 : 0,
+          effectiveDeadlineAt,
+          (input.customerNote ?? "").trim(),
+          quote.standardTotal,
+          displayedFinal,
+          displayedSavings,
+          JSON.stringify(risks),
+          auditQueueVersion,
+          createdAt,
+        ],
+      },
+    ];
 
-    if (safeInspection.pages.length > 0) {
-      const pageRows = safeInspection.pages.map((p) => ({
-        workspaceId,
-        orderId,
-        pageNumber: p.pageNumber,
-        paperSize: p.paperSize,
-        widthMm: p.widthMm,
-        heightMm: p.heightMm,
-        colorType: p.colorType,
-        colorRatio: p.colorRatio,
-        leftMarginMm: p.leftMarginMm,
-        marginRisk: p.marginRisk,
-      }));
-      // Chunk inserts to stay under Cloudflare D1's 100 bind-parameter limit per statement (10 * 10 = 100).
-      for (let i = 0; i < pageRows.length; i += 9) {
-        await tx.insert(orderPages).values(pageRows.slice(i, i + 9));
-      }
+    for (const p of safeInspection.pages) {
+      statements.push({
+        sql: `INSERT INTO order_pages (workspace_id, order_id, page_number, paper_size, width_mm, height_mm, color_type, color_ratio, left_margin_mm, margin_risk) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          workspaceId,
+          orderId,
+          p.pageNumber,
+          p.paperSize,
+          p.widthMm,
+          p.heightMm,
+          p.colorType,
+          p.colorRatio,
+          p.leftMarginMm,
+          p.marginRisk ? 1 : 0,
+        ],
+      });
     }
 
-    await tx.insert(agentTraces).values(
-      traces.map((t) => ({
-        id: `tr-${randomUUID().slice(0, 8)}`,
-        workspaceId,
-        orderId,
-        stepIndex: t.stepIndex,
-        phase: t.phase,
-        toolName: t.toolName,
-        summary: t.summary,
-        payloadJson: JSON.stringify(t.payload),
-        durationMs: t.durationMs,
-        createdAt,
-      })),
-    );
-  });
+    for (const t of traces) {
+      statements.push({
+        sql: `INSERT INTO agent_traces (id, workspace_id, order_id, step_index, phase, tool_name, summary, payload_json, duration_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          `tr-${randomUUID().slice(0, 8)}`,
+          workspaceId,
+          orderId,
+          t.stepIndex,
+          t.phase,
+          t.toolName,
+          t.summary,
+          JSON.stringify(t.payload),
+          t.durationMs,
+          createdAt,
+        ],
+      });
+    }
+
+    try {
+      await executeAtomicBatch(statements);
+      inserted = true;
+      break;
+    } catch (err) {
+      if (isSqlConstraintError(err, "order_code") || isSqlConstraintError(err, "orders_ws_code_idx") || isSqlConstraintError(err, "UNIQUE constraint failed: orders")) {
+        const latestCodes = await db
+          .select({ orderCode: orders.orderCode })
+          .from(orders)
+          .where(eq(orders.workspaceId, workspaceId));
+        candidateCodes = latestCodes.map((r) => r.orderCode);
+        orderCode = generateNextOrderCode(candidateCodes);
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  if (!inserted) {
+    throw new AgentHttpError(409, "Gagal mengalokasikan kode order karena antrean sibuk. Silakan coba lagi.");
+  }
 
   const state = await getDashboardState(workspaceId);
   const order = state.orders.find((o) => o.id === orderId);
@@ -466,109 +648,43 @@ export async function approveOrder(
 
   const effectiveExpected =
     expectedQueueVersion ?? orderRow.auditQueueVersion ?? undefined;
+  const currentRevision = await getCurrentRevision(workspaceId);
 
   if (effectiveExpected) {
     const currentQueueVersion = await computeQueueVersion(workspaceId);
     if (currentQueueVersion !== effectiveExpected) {
-      const [pageRows, invRows, priceRows, approvedOrderRows, jobRows] =
-        await Promise.all([
-          db
-            .select()
-            .from(orderPages)
-            .where(and(eq(orderPages.orderId, orderId), eq(orderPages.workspaceId, workspaceId))),
-          db.select().from(inventoryItems).where(eq(inventoryItems.workspaceId, workspaceId)),
-          db.select().from(pricingRules).where(eq(pricingRules.workspaceId, workspaceId)),
-          db
-            .select()
-            .from(orders)
-            .where(and(eq(orders.workspaceId, workspaceId), eq(orders.status, "APPROVED"))),
-          db.select().from(machineJobs).where(eq(machineJobs.workspaceId, workspaceId)),
-        ]);
-
-      const sortedPages = [...pageRows].sort((a, b) => a.pageNumber - b.pageNumber);
-      const inspection = buildInspectionFromOrderPages(orderRow.fileName, sortedPages);
-      const bindingType = orderRow.bindingType as BindingType;
-      const coverColor = orderRow.coverColor as CoverColor;
-      const sanitized = sanitizeHitlDecisions(decisions, {
-        accidentalColorPages: inspection.accidentalColorPages,
-        marginRiskPagesCount: inspection.marginRiskPages.length,
-        bindingType,
-        hasMixedPaperSizes: inspection.hasMixedPaperSizes,
-        isRush: orderRow.isRush,
-      });
-      const effectivePreempt =
-        orderRow.isRush && sanitized.rushDecision === "ACCEPT_AND_PREEMPT";
-
-      const quote = calculatePrintQuote(
-        inspection,
-        priceRows,
-        bindingType,
-        effectivePreempt,
-        sanitized.convertAccidentalColorToBw,
+      throw new QueueConflictError(
+        await buildConflictPayload({
+          orderId,
+          workspaceId,
+          expectedQueueVersion: effectiveExpected,
+          decisions,
+        }),
       );
-      const invRecords: InventoryItemRecord[] = invRows.map((i) => ({
-        ...i,
-        category: i.category as "PAPER" | "COVER",
-      }));
-      const stockChecks = checkConsumableStock(
-        inspection,
-        bindingType,
-        coverColor,
-        invRecords,
-      );
-
-      const otherApprovedOrders = approvedOrderRows.filter((o) => o.id !== orderId);
-      const otherApprovedIds = new Set(otherApprovedOrders.map((o) => o.id));
-      const existingJobs: MachineJobRecord[] = jobRows
-        .filter((j) => otherApprovedIds.has(j.orderId))
-        .map((j) => ({
-          ...j,
-          machineType: j.machineType as MachineType,
-        }));
-
-      const now = new Date();
-      now.setSeconds(0, 0);
-      const schedule = simulateMachineSchedule({
-        inspection,
-        bindingType,
-        isRush: effectivePreempt,
-        convertAccidentalColorToBw: sanitized.convertAccidentalColorToBw,
-        existingJobs,
-        existingOrders: otherApprovedOrders.map((o) => ({
-          id: o.id,
-          orderCode: o.orderCode,
-          customerName: o.customerName,
-          deadlineAt: o.deadlineAt,
-          status: o.status,
-        })),
-        now,
-        newOrderDeadlineAt: orderRow.deadlineAt,
-      });
-      const risks = detectPrintRisks(inspection, bindingType, stockChecks, schedule);
-      const state = await getDashboardState(workspaceId);
-
-      throw new QueueConflictError({
-        error:
-          "Antrean mesin atau stok bahan telah berubah sejak audit dijalankan. Tinjau ulang estimasi selesai dan stok terbaru sebelum menyetujui.",
-        code: "QUEUE_VERSION_CONFLICT",
-        currentQueueVersion: state.queueVersion,
-        expectedQueueVersion: effectiveExpected,
-        refreshed: {
-          quote,
-          stockChecks,
-          risks,
-          schedule,
-          state,
-        },
-      });
     }
   }
 
-  const result = await commitOrderAndDispatch(orderId, decisions, workspaceId);
-  return {
-    ...result,
-    ticketUrl: `/api/orders/${orderId}/ticket`,
-  };
+  try {
+    const result = await commitOrderAndDispatch(orderId, decisions, workspaceId, {
+      expectedRevision: currentRevision,
+    });
+    return {
+      ...result,
+      ticketUrl: `/api/orders/${orderId}/ticket`,
+    };
+  } catch (err) {
+    if (err instanceof AgentHttpError && err.code === "QUEUE_VERSION_CONFLICT") {
+      throw new QueueConflictError(
+        await buildConflictPayload({
+          orderId,
+          workspaceId,
+          expectedQueueVersion: effectiveExpected ?? `qv-r${currentRevision}`,
+          decisions,
+        }),
+      );
+    }
+    throw err;
+  }
 }
 
 export async function holdOrder(
@@ -576,125 +692,169 @@ export async function holdOrder(
   reason?: string,
   decisions?: Partial<HitlDecisions>,
   workspaceId: string = DEFAULT_WORKSPACE_ID,
+  options?: { expectedQueueVersion?: string },
 ): Promise<{
   order: OrderWithDetails;
   waNotification: WaNotificationRecord;
   state: DashboardState;
 }> {
   await ensureSchema();
-  let createdWaId = "";
+  const db = await getDb();
+  const [orderRow] = await db
+    .select()
+    .from(orders)
+    .where(and(eq(orders.id, orderId), eq(orders.workspaceId, workspaceId)))
+    .limit(1);
 
-  await runAtomic(async (tx) => {
-    const [orderRow] = await tx
-      .select()
-      .from(orders)
-      .where(and(eq(orders.id, orderId), eq(orders.workspaceId, workspaceId)))
-      .limit(1);
+  if (!orderRow) {
+    throw new AgentHttpError(404, "Order tidak ditemukan.");
+  }
+  if (orderRow.status !== "AWAITING_APPROVAL") {
+    throw new AgentHttpError(
+      409,
+      `Order ${orderRow.orderCode} tidak dalam status menunggu persetujuan (status saat ini: ${orderRow.status}).`,
+    );
+  }
 
-    if (!orderRow) {
-      throw new AgentHttpError(404, "Order tidak ditemukan.");
-    }
-    if (orderRow.status !== "AWAITING_APPROVAL") {
-      throw new AgentHttpError(
-        409,
-        `Order ${orderRow.orderCode} tidak dalam status menunggu persetujuan (status saat ini: ${orderRow.status}).`,
+  const effectiveExpected =
+    options?.expectedQueueVersion ?? orderRow.auditQueueVersion ?? undefined;
+  if (effectiveExpected) {
+    const currentQueueVersion = await computeQueueVersion(workspaceId);
+    if (currentQueueVersion !== effectiveExpected) {
+      throw new QueueConflictError(
+        await buildConflictPayload({
+          orderId,
+          workspaceId,
+          expectedQueueVersion: effectiveExpected,
+          decisions: decisions ?? {},
+        }),
       );
     }
+  }
 
-    const [traceRows, pageRows, priceRows] = await Promise.all([
-      tx
-        .select()
-        .from(agentTraces)
-        .where(and(eq(agentTraces.orderId, orderId), eq(agentTraces.workspaceId, workspaceId))),
-      tx
-        .select()
-        .from(orderPages)
-        .where(and(eq(orderPages.orderId, orderId), eq(orderPages.workspaceId, workspaceId))),
-      tx.select().from(pricingRules).where(eq(pricingRules.workspaceId, workspaceId)),
-    ]);
-    const maxStep = traceRows.reduce((acc, t) => Math.max(acc, t.stepIndex), 0);
-    const nowIso = new Date().toISOString();
+  const [traceRows, pageRows] = await Promise.all([
+    db
+      .select()
+      .from(agentTraces)
+      .where(and(eq(agentTraces.orderId, orderId), eq(agentTraces.workspaceId, workspaceId))),
+    db
+      .select()
+      .from(orderPages)
+      .where(and(eq(orderPages.orderId, orderId), eq(orderPages.workspaceId, workspaceId))),
+  ]);
+  const maxStep = traceRows.reduce((acc, t) => Math.max(acc, t.stepIndex), 0);
+  const nowIso = new Date().toISOString();
 
-    const holdReason =
-      reason?.trim() ||
-      decisions?.overrideReason?.trim() ||
-      "Menunggu konfirmasi pelanggan terkait penyesuaian cetak / antrean.";
+  const holdReason =
+    reason?.trim() ||
+    decisions?.overrideReason?.trim() ||
+    "Menunggu konfirmasi pelanggan terkait penyesuaian cetak / antrean.";
 
-    const sortedPages = [...pageRows].sort((a, b) => a.pageNumber - b.pageNumber);
-    const inspection = buildInspectionFromOrderPages(orderRow.fileName, sortedPages);
-    const bindingType = orderRow.bindingType as BindingType;
-    const storedDecisions = sanitizeHitlDecisions(
-      {
-        convertAccidentalColorToBw: decisions?.convertAccidentalColorToBw ?? false,
-        autoScaleNarrowMargin: decisions?.autoScaleNarrowMargin ?? false,
-        splitPaperTrays: decisions?.splitPaperTrays ?? false,
-        rushDecision: decisions?.rushDecision ?? "HOLD_AND_WA",
-        overrideReason: holdReason,
-      },
-      {
-        accidentalColorPages: inspection.accidentalColorPages,
-        marginRiskPagesCount: inspection.marginRiskPages.length,
-        bindingType,
-        hasMixedPaperSizes: inspection.hasMixedPaperSizes,
-        isRush: orderRow.isRush,
-      },
-    );
-
-    const quote = calculatePrintQuote(
-      inspection,
-      priceRows,
+  const sortedPages = [...pageRows].sort((a, b) => a.pageNumber - b.pageNumber);
+  const inspection = buildInspectionFromOrderPages(orderRow.fileName, sortedPages);
+  const bindingType = orderRow.bindingType as BindingType;
+  const storedDecisions = sanitizeHitlDecisions(
+    {
+      convertAccidentalColorToBw: decisions?.convertAccidentalColorToBw ?? false,
+      autoScaleNarrowMargin: decisions?.autoScaleNarrowMargin ?? false,
+      splitPaperTrays: decisions?.splitPaperTrays ?? false,
+      rushDecision: orderRow.isRush ? (decisions?.rushDecision ?? "HOLD_AND_WA") : null,
+      overrideReason: holdReason,
+    },
+    {
+      accidentalColorPages: inspection.accidentalColorPages,
+      marginRiskPagesCount: inspection.marginRiskPages.length,
       bindingType,
-      orderRow.isRush,
-      storedDecisions.convertAccidentalColorToBw,
-    );
-    const quoteFinal = storedDecisions.convertAccidentalColorToBw
-      ? quote.ecoTotal
-      : quote.standardTotal;
-    const savingsApplied = storedDecisions.convertAccidentalColorToBw
-      ? quote.savingsAmount
-      : 0;
+      hasMixedPaperSizes: inspection.hasMixedPaperSizes,
+      isRush: orderRow.isRush,
+    },
+  );
 
-    await tx
-      .update(orders)
-      .set({
-        status: "HELD",
+  // H-6 / H-9: Derive standard/eco totals from the order's audited quote trace so later pricing edits never drift held orders.
+  let auditedStandard = orderRow.quoteStandard;
+  let auditedEco = orderRow.quoteStandard;
+  const quoteTrace = traceRows.find((t) => t.toolName === "calculate_print_quote");
+  if (quoteTrace) {
+    try {
+      const parsedQuote = JSON.parse(quoteTrace.payloadJson) as Partial<QuoteBreakdown>;
+      if (typeof parsedQuote.standardTotal === "number") {
+        auditedStandard = parsedQuote.standardTotal;
+      }
+      if (typeof parsedQuote.ecoTotal === "number") {
+        auditedEco = parsedQuote.ecoTotal;
+      }
+    } catch {
+      // Keep orderRow totals if trace JSON is unavailable.
+    }
+  }
+  const quoteFinal =
+    storedDecisions.convertAccidentalColorToBw && inspection.accidentalColorPages > 0
+      ? Math.min(auditedStandard, auditedEco)
+      : auditedStandard;
+  const savingsApplied =
+    auditedStandard === quoteFinal
+      ? 0
+      : Math.max(0, auditedStandard - quoteFinal);
+
+  const messageBody = `Halo ${orderRow.customerName}, pesanan ${orderRow.orderCode} (${orderRow.fileName}, ${orderRow.pageCount} hal.) kami tahan sementara sebelum dicetak untuk konfirmasi: ${holdReason} Mohon balas pesan ini agar bisa segera kami proses. Terima kasih!`;
+  const createdWaId = `wa-${randomUUID().slice(0, 8)}`;
+
+  const statements: AtomicSqlStatement[] = [
+    {
+      sql: `INSERT INTO order_decisions (order_id, workspace_id, decision, created_at) VALUES (?, ?, 'HOLD', ?)`,
+      params: [orderId, workspaceId, nowIso],
+    },
+    {
+      sql: `UPDATE orders SET status = 'HELD', quote_final = ?, savings_amount = ?, hitl_decisions_json = ? WHERE id = ? AND workspace_id = ? AND status = 'AWAITING_APPROVAL'`,
+      params: [
         quoteFinal,
-        savingsAmount: savingsApplied,
-        hitlDecisionsJson: JSON.stringify(storedDecisions),
-      })
-      .where(and(eq(orders.id, orderId), eq(orders.workspaceId, workspaceId)));
+        savingsApplied,
+        JSON.stringify(storedDecisions),
+        orderId,
+        workspaceId,
+      ],
+    },
+    {
+      sql: `INSERT INTO agent_traces (id, workspace_id, order_id, step_index, phase, tool_name, summary, payload_json, duration_ms, created_at) VALUES (?, ?, ?, ?, 'HUMAN_DECISION', 'hold_order_and_notify', ?, ?, 0, ?)`,
+      params: [
+        `tr-${randomUUID().slice(0, 8)}`,
+        workspaceId,
+        orderId,
+        maxStep + 1,
+        formatHumanDecisionSummary(storedDecisions, {
+          isRush: orderRow.isRush,
+          isHeld: true,
+          reason: holdReason,
+        }),
+        JSON.stringify({ status: "HELD", reason: holdReason, decisions: storedDecisions }),
+        nowIso,
+      ],
+    },
+    {
+      sql: `INSERT INTO wa_notifications (id, workspace_id, order_id, recipient_name, recipient_phone, message_body, webhook_status, sent_at) VALUES (?, ?, ?, ?, ?, ?, 'SIMULATED_SENT', ?)`,
+      params: [
+        createdWaId,
+        workspaceId,
+        orderId,
+        orderRow.customerName,
+        orderRow.customerPhone,
+        messageBody,
+        nowIso,
+      ],
+    },
+  ];
 
-    await tx.insert(agentTraces).values({
-      id: `tr-${randomUUID().slice(0, 8)}`,
-      workspaceId,
-      orderId,
-      stepIndex: maxStep + 1,
-      phase: "HUMAN_DECISION",
-      toolName: "hold_order_and_notify",
-      summary: formatHumanDecisionSummary(storedDecisions, {
-        isRush: orderRow.isRush,
-        isHeld: true,
-        reason: holdReason,
-      }),
-      payloadJson: JSON.stringify({ status: "HELD", reason: holdReason, decisions: storedDecisions }),
-      durationMs: 0,
-      createdAt: nowIso,
-    });
-
-    const messageBody = `Halo ${orderRow.customerName}, pesanan ${orderRow.orderCode} (${orderRow.fileName}, ${orderRow.pageCount} hal.) kami tahan sementara sebelum dicetak untuk konfirmasi: ${holdReason} Mohon balas pesan ini agar bisa segera kami proses. Terima kasih!`;
-
-    createdWaId = `wa-${randomUUID().slice(0, 8)}`;
-    await tx.insert(waNotifications).values({
-      id: createdWaId,
-      workspaceId,
-      orderId,
-      recipientName: orderRow.customerName,
-      recipientPhone: orderRow.customerPhone,
-      messageBody,
-      webhookStatus: "SIMULATED_SENT",
-      sentAt: nowIso,
-    });
-  });
+  try {
+    await executeAtomicBatch(statements);
+  } catch (err) {
+    if (isSqlConstraintError(err, "order_decisions")) {
+      throw new AgentHttpError(
+        409,
+        "Order ini sudah diproses oleh keputusan operator sebelumnya.",
+      );
+    }
+    throw err;
+  }
 
   const state = await getDashboardState(workspaceId);
   const order = state.orders.find((o) => o.id === orderId);

@@ -159,7 +159,7 @@ function drawSectionTitle(
   return y - 14;
 }
 
-function rushDecisionLabel(decision: string | undefined): string {
+function rushDecisionLabel(decision: string | null | undefined): string {
   switch (decision) {
     case "ACCEPT_AND_PREEMPT":
       return "Terima & Geser Antrean";
@@ -220,9 +220,13 @@ function drawMachineCard(
   } = params;
 
   const contentLines = job ? lines : [emptyText];
+  const wrappedLines = contentLines.flatMap((rawLine) =>
+    wrapText(rawLine, job ? font : mono, 8.3, CONTENT_WIDTH - 28, 8),
+  );
+  const lineHeight = 11.5;
   const headerH = 26;
   const metaH = job ? 34 : 0;
-  const bodyH = Math.max(22, contentLines.length * 12.5 + 10);
+  const bodyH = Math.max(22, wrappedLines.length * lineHeight + 12);
   const cardH = headerH + metaH + bodyH;
   const bottomY = yTop - cardH;
 
@@ -327,19 +331,16 @@ function drawMachineCard(
     });
   }
 
-  let textY = yTop - headerH - metaH - 10;
-  for (const rawLine of contentLines) {
-    const wrapped = wrapText(rawLine, font, 8.3, CONTENT_WIDTH - 28, 2);
-    for (const segment of wrapped) {
-      page.drawText(segment, {
-        x: PAGE_MARGIN + 13,
-        y: textY,
-        size: 8.3,
-        font: job ? font : mono,
-        color: job ? COLORS.muted : COLORS.subtle,
-      });
-      textY -= 11;
-    }
+  let textY = yTop - headerH - metaH - 12;
+  for (const segment of wrappedLines) {
+    page.drawText(segment, {
+      x: PAGE_MARGIN + 13,
+      y: textY,
+      size: 8.3,
+      font: job ? font : mono,
+      color: job ? COLORS.muted : COLORS.subtle,
+    });
+    textY -= lineHeight;
   }
 
   return bottomY - 10;
@@ -400,7 +401,9 @@ export async function generateWorkTicketPdf(
   });
 
   const st = statusMeta(order.status);
-  const priorityLabel = order.isRush ? "KILAT" : "REGULER";
+  const showRushBadge =
+    order.isRush && order.hitlDecisions?.rushDecision !== "REJECT_RUSH_TO_REGULAR";
+  const priorityLabel = showRushBadge ? "KILAT" : "REGULER";
   const stWidth = bold.widthOfTextAtSize(st.label, 7.5) + 12;
   const prWidth = bold.widthOfTextAtSize(priorityLabel, 7.5) + 12;
   const badgeRowX = A4_WIDTH - PAGE_MARGIN - stWidth - prWidth - 6;
@@ -410,8 +413,8 @@ export async function generateWorkTicketPdf(
     badgeRowX,
     headerBottom + 20,
     bold,
-    order.isRush ? COLORS.redSoft : rgb(0.89, 0.91, 0.94),
-    order.isRush ? COLORS.red : COLORS.inkNavy,
+    showRushBadge ? COLORS.redSoft : rgb(0.89, 0.91, 0.94),
+    showRushBadge ? COLORS.red : COLORS.inkNavy,
   );
   drawBadge(page, st.label, badgeRowX + prWidth + 6, headerBottom + 20, bold, st.bg, st.fg);
 
@@ -603,6 +606,18 @@ export async function generateWorkTicketPdf(
     monoBold,
   });
 
+  const activeColorPages = order.pages.filter(
+    (p) =>
+      p.colorType === "FULL_COLOR" ||
+      (!hitl?.convertAccidentalColorToBw && p.colorType === "ACCIDENTAL_COLOR"),
+  );
+  const colorNarrowPages = activeColorPages
+    .filter((p) => p.marginRisk)
+    .map((p) => p.pageNumber);
+  const colorPaperSizes = Array.from(
+    new Set(activeColorPages.map((p) => p.paperSize)),
+  );
+
   const colorNotes: string[] = [];
   if (fullColorPages.length > 0) {
     colorNotes.push(
@@ -614,6 +629,23 @@ export async function generateWorkTicketPdf(
       hitl?.convertAccidentalColorToBw
         ? `Halaman link biru (${compressPageRanges(accidentalPages)}) SUDAH dikonversi ke Printer BW (tidak dicetak di sini).`
         : `Halaman link biru (${compressPageRanges(accidentalPages)}) TETAP dicetak di Printer Warna.`,
+    );
+  }
+  if (colorNarrowPages.length > 0) {
+    colorNotes.push(
+      hitl?.autoScaleNarrowMargin
+        ? `WAJIB Auto-scale 94% (geser kanan) untuk hal. warna margin sempit: ${compressPageRanges(colorNarrowPages)}.`
+        : `Perhatian margin kiri < 15 mm pada hal. warna ${compressPageRanges(colorNarrowPages)} (auto-scale NONAKTIF sesuai keputusan operator).`,
+    );
+  }
+  if (
+    colorPaperSizes.length > 1 ||
+    (hasMixedPapers && colorPaperSizes.some((s) => s !== "A4"))
+  ) {
+    colorNotes.push(
+      hitl?.splitPaperTrays
+        ? `Pisahkan tray kertas sesuai ukuran (${colorPaperSizes.join(" + ")}) agar halaman warna tidak terpotong.`
+        : `Halaman warna memakai ukuran ${colorPaperSizes.join(" + ")}; verifikasi tray sebelum mencetak.`,
     );
   }
   if (colorNotes.length === 0) {

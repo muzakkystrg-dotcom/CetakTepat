@@ -3,6 +3,8 @@ export const DROP_LEGACY_TABLES_STATEMENTS: readonly string[] = [
   "DROP TABLE IF EXISTS agent_traces",
   "DROP TABLE IF EXISTS machine_jobs",
   "DROP TABLE IF EXISTS order_pages",
+  "DROP TABLE IF EXISTS order_decisions",
+  "DROP TABLE IF EXISTS workspace_revisions",
   "DROP TABLE IF EXISTS orders",
   "DROP TABLE IF EXISTS inventory_items",
   "DROP TABLE IF EXISTS pricing_rules",
@@ -99,6 +101,18 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
     webhook_status TEXT NOT NULL,
     sent_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS order_decisions (
+    order_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS workspace_revisions (
+    workspace_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(workspace_id, revision)
+  )`,
   "CREATE INDEX IF NOT EXISTS orders_ws_idx ON orders(workspace_id)",
   "CREATE INDEX IF NOT EXISTS order_pages_ws_idx ON order_pages(workspace_id)",
   "CREATE INDEX IF NOT EXISTS machine_jobs_ws_idx ON machine_jobs(workspace_id)",
@@ -106,4 +120,11 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
   "CREATE INDEX IF NOT EXISTS pricing_rules_ws_idx ON pricing_rules(workspace_id)",
   "CREATE INDEX IF NOT EXISTS agent_traces_ws_idx ON agent_traces(workspace_id)",
   "CREATE INDEX IF NOT EXISTS wa_notifications_ws_idx ON wa_notifications(workspace_id)",
+  "CREATE INDEX IF NOT EXISTS order_decisions_ws_idx ON order_decisions(workspace_id)",
+  `CREATE TRIGGER IF NOT EXISTS trg_inventory_non_negative
+  BEFORE UPDATE ON inventory_items
+  WHEN NEW.stock_qty < 0
+  BEGIN
+    SELECT RAISE(ABORT, 'INSUFFICIENT_STOCK');
+  END`,
 ];

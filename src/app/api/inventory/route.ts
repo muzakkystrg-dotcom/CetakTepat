@@ -1,9 +1,15 @@
 import { and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { ensureSchema, getDb } from "@/db";
-import { getDashboardState } from "@/db/queries";
+import { executeAtomicBatch, getDb } from "@/db";
+import {
+  ensureWorkspaceSeeded,
+  getCurrentRevision,
+  getDashboardState,
+} from "@/db/queries";
 import { inventoryItems } from "@/db/schema";
+import { isSqlConstraintError } from "@/lib/agent/tools";
+import { parseJsonBody } from "@/lib/http";
 import { resolveWorkspace } from "@/lib/workspace";
 
 export const dynamic = "force-dynamic";
@@ -12,8 +18,14 @@ const inventoryPatchSchema = z
   .object({
     id: z.string().min(1).optional(),
     sku: z.string().min(1).optional(),
-    deltaQty: z.number().finite().int().optional(),
-    stockQty: z.number().finite().int().nonnegative("Stok tidak boleh negatif.").optional(),
+    deltaQty: z.number().finite().int().min(-100_000).max(100_000).optional(),
+    stockQty: z
+      .number()
+      .finite()
+      .int()
+      .min(0, "Stok tidak boleh negatif.")
+      .max(1_000_000, "Stok melebihi batas maksimum.")
+      .optional(),
   })
   .refine((data) => Boolean(data.id || data.sku), {
     message: "Sertakan id atau sku barang.",
@@ -41,35 +53,26 @@ export async function GET(req: NextRequest) {
 export async function PATCH(req: NextRequest) {
   const { workspaceId, applyCookie } = resolveWorkspace(req);
   try {
-    await ensureSchema();
-    const db = await getDb();
-    const body = await req.json();
-    const parsed = inventoryPatchSchema.safeParse(body);
-    if (!parsed.success) {
-      return applyCookie(
-        NextResponse.json(
-          {
-            error: "Data pembaruan stok tidak valid.",
-            issues: parsed.error.issues.map((i) => ({
-              path: i.path.join("."),
-              message: i.message,
-            })),
-          },
-          { status: 400 },
-        ),
-      );
+    const parsed = await parseJsonBody(
+      req,
+      inventoryPatchSchema,
+      "Data pembaruan stok tidak valid.",
+    );
+    if (!parsed.ok) {
+      return applyCookie(parsed.response);
     }
 
+    await ensureWorkspaceSeeded(workspaceId);
+    const db = await getDb();
     const { id, sku, deltaQty, stockQty } = parsed.data;
+    const whereClause = and(
+      eq(inventoryItems.workspaceId, workspaceId),
+      id ? eq(inventoryItems.id, id) : eq(inventoryItems.sku, sku!),
+    );
     const [existing] = await db
       .select()
       .from(inventoryItems)
-      .where(
-        and(
-          eq(inventoryItems.workspaceId, workspaceId),
-          id ? eq(inventoryItems.id, id) : eq(inventoryItems.sku, sku!),
-        ),
-      )
+      .where(whereClause)
       .limit(1);
 
     if (!existing) {
@@ -81,26 +84,66 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
-    const nextQty =
-      stockQty !== undefined ? stockQty : existing.stockQty + (deltaQty ?? 0);
-    if (nextQty < 0) {
+    const nowIso = new Date().toISOString();
+    let updated = false;
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const rev = await getCurrentRevision(workspaceId);
+      const nextRev = rev + 1;
+
+      const updateStmt =
+        stockQty !== undefined
+          ? {
+              sql: `UPDATE inventory_items SET stock_qty = ? WHERE id = ? AND workspace_id = ?`,
+              params: [stockQty, existing.id, workspaceId],
+            }
+          : {
+              sql: `UPDATE inventory_items SET stock_qty = stock_qty + ? WHERE id = ? AND workspace_id = ? AND stock_qty + ? >= 0`,
+              params: [deltaQty ?? 0, existing.id, workspaceId, deltaQty ?? 0],
+            };
+
+      try {
+        const results = await executeAtomicBatch([
+          updateStmt,
+          {
+            sql: `INSERT INTO workspace_revisions (workspace_id, revision, updated_at) VALUES (?, ?, ?)`,
+            params: [workspaceId, nextRev, nowIso],
+          },
+        ]);
+        if ((results[0]?.rowsAffected ?? 0) === 0) {
+          return applyCookie(
+            NextResponse.json(
+              { error: "Stok tidak mencukupi untuk pengurangan tersebut." },
+              { status: 409 },
+            ),
+          );
+        }
+        updated = true;
+        break;
+      } catch (err) {
+        if (isSqlConstraintError(err, "workspace_revisions")) {
+          continue;
+        }
+        if (isSqlConstraintError(err, "INSUFFICIENT_STOCK")) {
+          return applyCookie(
+            NextResponse.json(
+              { error: "Stok tidak mencukupi untuk pengurangan tersebut." },
+              { status: 409 },
+            ),
+          );
+        }
+        throw err;
+      }
+    }
+
+    if (!updated) {
       return applyCookie(
         NextResponse.json(
-          { error: "Pengurangan stok melebihi jumlah tersedia." },
-          { status: 400 },
+          { error: "Stok sedang diperbarui secara bersamaan. Coba lagi." },
+          { status: 409 },
         ),
       );
     }
-
-    await db
-      .update(inventoryItems)
-      .set({ stockQty: nextQty })
-      .where(
-        and(
-          eq(inventoryItems.id, existing.id),
-          eq(inventoryItems.workspaceId, workspaceId),
-        ),
-      );
 
     const state = await getDashboardState(workspaceId);
     const item = state.inventory.find((i) => i.id === existing.id);
