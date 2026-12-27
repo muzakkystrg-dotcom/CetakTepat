@@ -62,6 +62,8 @@ export const pdfInspectionSchema = z
     }
 
     const seenPages = new Set<number>();
+    const expectedMarginRiskPages: number[] = [];
+    const distinctPaperSizes = new Set<PaperSize>();
     let bwCount = 0;
     let accidentalCount = 0;
     let fullCount = 0;
@@ -82,11 +84,35 @@ export const pdfInspectionSchema = z
         });
       }
       seenPages.add(page.pageNumber);
+      distinctPaperSizes.add(page.paperSize);
+
+      const expectedMarginRisk = page.leftMarginMm < MARGIN_THRESHOLD_MM;
+      if (page.marginRisk !== expectedMarginRisk) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["pages", i, "marginRisk"],
+          message: `marginRisk halaman ${page.pageNumber} harus ${expectedMarginRisk} untuk leftMarginMm=${page.leftMarginMm}.`,
+        });
+      }
+      if (expectedMarginRisk) {
+        expectedMarginRiskPages.push(page.pageNumber);
+      }
+
+      const expectedColorType = classifyColorRatio(page.colorRatio);
+      if (page.colorType !== expectedColorType) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["pages", i, "colorType"],
+          message: `colorType halaman ${page.pageNumber} harus ${expectedColorType} untuk colorRatio=${page.colorRatio}.`,
+        });
+      }
 
       if (page.colorType === "BW") bwCount++;
       else if (page.colorType === "ACCIDENTAL_COLOR") accidentalCount++;
       else fullCount++;
     }
+
+    expectedMarginRiskPages.sort((a, b) => a - b);
 
     if (val.bwPages + val.accidentalColorPages + val.fullColorPages !== val.pageCount) {
       ctx.addIssue({
@@ -125,6 +151,37 @@ export const pdfInspectionSchema = z
         });
       }
       seenRisk.add(p);
+    }
+
+    const marginListMatches =
+      val.marginRiskPages.length === expectedMarginRiskPages.length &&
+      val.marginRiskPages.every((p, idx) => p === expectedMarginRiskPages[idx]);
+    if (!marginListMatches) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["marginRiskPages"],
+        message: `marginRiskPages harus berupa daftar terurut tepat: [${expectedMarginRiskPages.join(", ")}].`,
+      });
+    }
+
+    const uniquePaperSizes = new Set(val.paperSizes);
+    const paperSetMatches =
+      uniquePaperSizes.size === distinctPaperSizes.size &&
+      Array.from(distinctPaperSizes).every((s) => uniquePaperSizes.has(s));
+    if (!paperSetMatches) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["paperSizes"],
+        message: "paperSizes harus sama persis dengan himpunan ukuran kertas unik pada pages.",
+      });
+    }
+
+    if (val.hasMixedPaperSizes !== (distinctPaperSizes.size > 1)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["hasMixedPaperSizes"],
+        message: `hasMixedPaperSizes harus ${distinctPaperSizes.size > 1}.`,
+      });
     }
   });
 
@@ -239,43 +296,58 @@ export function computeMinLeftMarginMm(
       continue;
     }
 
-    let candidateX: number;
-    if (viewportTransform && viewportTransform.length >= 6) {
-      const tx = applyAffineTransform(viewportTransform, item.transform);
-      const anchorX = tx[4];
-      if (!Number.isFinite(anchorX)) {
-        continue;
-      }
-      candidateX = anchorX;
-
-      if (typeof item.width === "number" && Number.isFinite(item.width) && item.width > 0) {
-        const lenX = Math.hypot(tx[0], tx[1]);
-        if (lenX > 0) {
-          const endX = anchorX + (tx[0] / lenX) * item.width;
-          if (endX < candidateX) {
-            candidateX = endX;
-          }
-        }
-      }
-
-      if (typeof item.height === "number" && Number.isFinite(item.height) && item.height > 0) {
-        const lenY = Math.hypot(tx[2], tx[3]);
-        if (lenY > 0) {
-          const topX = anchorX + (tx[2] / lenY) * item.height;
-          if (topX < candidateX) {
-            candidateX = topX;
-          }
-        }
-      }
-    } else {
-      const x = item.transform[4];
-      if (typeof x !== "number" || !Number.isFinite(x)) {
-        continue;
-      }
-      candidateX = x;
+    const [a, b, c, d, e, f] = item.transform;
+    if (![a, b, c, d, e, f].every(Number.isFinite)) {
+      continue;
     }
 
-    const clampedX = Math.max(0, candidateX);
+    // Evaluate all 4 text-box corners in page user space, then apply the full un-normalized viewportTransform
+    // so both /UserUnit scaling and oblique/135deg rotation preserve the true visual left edge.
+    const lenX = Math.hypot(a, b);
+    const lenY = Math.hypot(c, d);
+    const ux = lenX > 1e-6 ? a / lenX : 1;
+    const uy = lenX > 1e-6 ? b / lenX : 0;
+    const vx = lenY > 1e-6 ? c / lenY : -uy;
+    const vy = lenY > 1e-6 ? d / lenY : ux;
+
+    const w =
+      typeof item.width === "number" && Number.isFinite(item.width) && item.width >= 0
+        ? item.width
+        : 0;
+    const h =
+      typeof item.height === "number" && Number.isFinite(item.height) && item.height >= 0
+        ? item.height
+        : lenY;
+
+    const corners: Array<[number, number]> = [
+      [e, f],
+      [e + ux * w, f + uy * w],
+      [e + vx * h, f + vy * h],
+      [e + ux * w + vx * h, f + uy * w + vy * h],
+    ];
+
+    const hasViewport = Boolean(
+      viewportTransform &&
+        viewportTransform.length >= 6 &&
+        viewportTransform.slice(0, 6).every(Number.isFinite),
+    );
+    const va = hasViewport ? viewportTransform![0] : 1;
+    const vc = hasViewport ? viewportTransform![2] : 0;
+    const ve = hasViewport ? viewportTransform![4] : 0;
+
+    let itemMinX = Number.POSITIVE_INFINITY;
+    for (const [px, py] of corners) {
+      const tx = va * px + vc * py + ve;
+      if (Number.isFinite(tx) && tx < itemMinX) {
+        itemMinX = tx;
+      }
+    }
+
+    if (!Number.isFinite(itemMinX)) {
+      continue;
+    }
+
+    const clampedX = Math.max(0, itemMinX);
     if (clampedX < minXPt) {
       minXPt = clampedX;
     }

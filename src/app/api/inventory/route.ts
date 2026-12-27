@@ -98,23 +98,25 @@ export async function PATCH(req: NextRequest) {
               params: [stockQty, existing.id, workspaceId],
             }
           : {
-              sql: `UPDATE inventory_items SET stock_qty = stock_qty + ? WHERE id = ? AND workspace_id = ? AND stock_qty + ? >= 0`,
-              params: [deltaQty ?? 0, existing.id, workspaceId, deltaQty ?? 0],
+              // Rely on trg_inventory_non_negative to abort and roll back the entire batch on negative stock.
+              sql: `UPDATE inventory_items SET stock_qty = stock_qty + ? WHERE id = ? AND workspace_id = ?`,
+              params: [deltaQty ?? 0, existing.id, workspaceId],
             };
 
       try {
         const results = await executeAtomicBatch([
           updateStmt,
           {
-            sql: `INSERT INTO workspace_revisions (workspace_id, revision, updated_at) VALUES (?, ?, ?)`,
+            // Bump revision only if the immediately preceding UPDATE actually modified a row.
+            sql: `INSERT INTO workspace_revisions (workspace_id, revision, updated_at) SELECT ?, ?, ? WHERE changes() > 0`,
             params: [workspaceId, nextRev, nowIso],
           },
         ]);
         if ((results[0]?.rowsAffected ?? 0) === 0) {
           return applyCookie(
             NextResponse.json(
-              { error: "Stok tidak mencukupi untuk pengurangan tersebut." },
-              { status: 409 },
+              { error: "Item inventori tidak ditemukan." },
+              { status: 404 },
             ),
           );
         }

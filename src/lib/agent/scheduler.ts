@@ -16,6 +16,8 @@ export interface ExistingQueuedOrder {
   customerName: string;
   deadlineAt: string;
   status?: string;
+  isRush?: boolean;
+  createdAt?: string;
 }
 
 export interface ReplannedMachineJob {
@@ -91,6 +93,7 @@ function buildNewOrderSubJobs(
   bwStartMs: number,
   colorStartMs: number,
   bindTailMs: number,
+  nowMs: number,
 ): { plan: MachineSubJobPlan[]; finishMs: number } {
   const bwPages: number[] = [];
   const bwSizes: string[] = [];
@@ -178,16 +181,12 @@ function buildNewOrderSubJobs(
   }
 
   const bindDuration = BINDING_DURATION_MINUTES[bindingType];
-  let finishMs = Math.max(
-    bwCount > 0 ? bwEndMs : 0,
-    colorCount > 0 ? colorEndMs : 0,
-    bwStartMs,
-  );
 
   if (bindDuration > 0) {
+    // Do not leak bwStartMs when bwCount === 0 (or colorStartMs when colorCount === 0).
     const bindStartMs = Math.max(
-      bwCount > 0 ? bwEndMs : bindTailMs,
-      colorCount > 0 ? colorEndMs : bindTailMs,
+      bwCount > 0 ? bwEndMs : nowMs,
+      colorCount > 0 ? colorEndMs : nowMs,
       bindTailMs,
     );
     const bindEndMs = addMinutes(bindStartMs, bindDuration);
@@ -207,8 +206,12 @@ function buildNewOrderSubJobs(
       isDelayed: false,
       dependsOn: bindDeps.length > 0 ? bindDeps : undefined,
     });
-    finishMs = bindEndMs;
   }
+
+  const finishMs =
+    plan.length > 0
+      ? Math.max(...plan.map((j) => Date.parse(j.endAt)))
+      : nowMs;
 
   return { plan, finishMs };
 }
@@ -267,6 +270,7 @@ export function computeScheduleWithReplan(
     regularBwTail,
     regularColorTail,
     regularBindTail,
+    nowMs,
   );
 
   const newDeadlineMs = params.newOrderDeadlineAt
@@ -303,6 +307,7 @@ export function computeScheduleWithReplan(
     rushBwTail,
     rushColorTail,
     rushBindTail,
+    nowMs,
   );
 
   for (const sub of rushNew.plan) {
@@ -315,11 +320,8 @@ export function computeScheduleWithReplan(
   const jobsByOrder = new Map<string, MachineJobRecord[]>();
   const orderOldBounds = new Map<string, { firstStartMs: number; lastEndMs: number }>();
 
-  for (const job of queuedJobs) {
-    const list = jobsByOrder.get(job.orderId) ?? [];
-    list.push(job);
-    jobsByOrder.set(job.orderId, list);
-
+  // H-4: Include IN_PROGRESS jobs in old bounds so orders with running prints + queued binding stay accurate.
+  for (const job of activeJobs) {
     const startMs = Date.parse(job.startAt);
     const endMs = Date.parse(job.endAt);
     const prev = orderOldBounds.get(job.orderId);
@@ -331,8 +333,42 @@ export function computeScheduleWithReplan(
     }
   }
 
-  // Preserve original FIFO queue order based on earliest scheduled start time.
+  for (const job of queuedJobs) {
+    const list = jobsByOrder.get(job.orderId) ?? [];
+    list.push(job);
+    jobsByOrder.set(job.orderId, list);
+  }
+
+  // H-4: Preserve existing rush priority and binding/creation order so parallel Color starts never jump ahead.
+  const bindStartByOrder = new Map<string, number>();
+  for (const job of activeJobs) {
+    if (job.machineType !== "BINDING_STATION") continue;
+    const startMs = Date.parse(job.startAt);
+    if (Number.isFinite(startMs)) {
+      bindStartByOrder.set(
+        job.orderId,
+        Math.min(bindStartByOrder.get(job.orderId) ?? Number.POSITIVE_INFINITY, startMs),
+      );
+    }
+  }
   const queuedOrderIds = Array.from(jobsByOrder.keys()).sort((a, b) => {
+    const metaA = orderMap.get(a);
+    const metaB = orderMap.get(b);
+    const rushDiff = (metaB?.isRush ? 1 : 0) - (metaA?.isRush ? 1 : 0);
+    if (rushDiff !== 0) return rushDiff;
+
+    const bindA = bindStartByOrder.get(a);
+    const bindB = bindStartByOrder.get(b);
+    if (bindA !== undefined && bindB !== undefined && bindA !== bindB) {
+      return bindA - bindB;
+    }
+
+    const createdA = metaA?.createdAt ? Date.parse(metaA.createdAt) : Number.NaN;
+    const createdB = metaB?.createdAt ? Date.parse(metaB.createdAt) : Number.NaN;
+    if (Number.isFinite(createdA) && Number.isFinite(createdB) && createdA !== createdB) {
+      return createdA - createdB;
+    }
+
     const ba = orderOldBounds.get(a)?.firstStartMs ?? 0;
     const bb = orderOldBounds.get(b)?.firstStartMs ?? 0;
     return ba - bb;
@@ -423,19 +459,19 @@ export function computeScheduleWithReplan(
     const oldEndMs = orderOldBounds.get(orderId)?.lastEndMs ?? newOrderEndMs;
     if (orderMeta) {
       const deadlineMs = Date.parse(orderMeta.deadlineAt);
-      if (
-        Number.isFinite(deadlineMs) &&
-        newOrderEndMs > oldEndMs &&
-        newOrderEndMs > deadlineMs
-      ) {
+      const stillLate = Number.isFinite(deadlineMs) && newOrderEndMs > deadlineMs;
+      // H-5: Keep isDelayed=true on every still-late job, while impactedOrders reports only newly worsened delays.
+      if (stillLate) {
+        for (const u of updatesForOrder) {
+          u.isDelayed = true;
+        }
+      }
+      if (stillLate && newOrderEndMs > oldEndMs) {
         const delayMinutes = Math.max(
           1,
           Math.ceil((newOrderEndMs - deadlineMs) / MS_PER_MIN),
         );
         impactedOrderIds.add(orderId);
-        for (const u of updatesForOrder) {
-          u.isDelayed = true;
-        }
         impactedOrders.push({
           orderId,
           orderCode: orderMeta.orderCode,
@@ -486,5 +522,7 @@ export function mapOrdersToQueuedMeta(orders: OrderRecord[]): ExistingQueuedOrde
       customerName: o.customerName,
       deadlineAt: o.deadlineAt,
       status: o.status,
+      isRush: o.isRush,
+      createdAt: o.createdAt,
     }));
 }

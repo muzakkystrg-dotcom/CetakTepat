@@ -1331,3 +1331,232 @@ test("H-2..H-10 & L-1 hardening: concurrent audits, bounds, hold stability, no p
   assert.equal(heldStable.order.quoteFinal, preHoldPrice);
   assert.equal(heldStable.order.savingsAmount, 0);
 });
+
+test("Final hardening H-1..H-6, M-1..M-3, L-2 regression suite", async () => {
+  const { NextRequest } = await import("next/server");
+  const { resetDemoDatabase } = await import("../../db/seed");
+  const { getCurrentRevision, getDashboardState } = await import("../../db/queries");
+  const { runAuditAgent, approveOrder, holdOrder } = await import("./runner");
+  const { PATCH: patchInventory } = await import("../../app/api/inventory/route");
+  const { PATCH: patchPricing } = await import("../../app/api/pricing/route");
+  const { POST: postAudit } = await import("../../app/api/agent/audit/route");
+
+  const ws = "ws-fin001";
+  await resetDemoDatabase(ws);
+
+  // H-1: Trigger-guarded negative deltaQty rolls back ENTIRE batch (revision & queueVersion unchanged).
+  const revBefore = await getCurrentRevision(ws);
+  const qvBefore = (await getDashboardState(ws)).queueVersion;
+  const negDelta = await patchInventory(
+    new NextRequest("http://localhost/api/inventory", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ sku: "KERTAS_F4", deltaQty: -50 }),
+    }),
+  );
+  assert.equal(negDelta.status, 409);
+  assert.equal(await getCurrentRevision(ws), revBefore);
+  assert.equal((await getDashboardState(ws)).queueVersion, qvBefore);
+
+  // H-2: Concurrent PATCH /pricing vs holdOrder(old qv) is strictly linearizable:
+  // either pricing wins rev+1 (hold gets 409), or hold commits rev+1 first and pricing retries at rev+2.
+  const revPreH2 = await getCurrentRevision(ws);
+  const rushPending = await runAuditAgent(
+    {
+      inspection: makeInspection([makePage({ pageNumber: 1 })], "h2-rush.pdf"),
+      customerName: "H2 Rush",
+      customerPhone: "0812-2001",
+      bindingType: "LAKBAN",
+      coverColor: "NONE",
+      isRush: true,
+    },
+    ws,
+  );
+  const [priceRace, holdRace] = await Promise.all([
+    patchPricing(
+      new NextRequest("http://localhost/api/pricing", {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+        body: JSON.stringify({ ruleKey: "BW_A4", unitPrice: 320 }),
+      }),
+    ),
+    holdOrder(rushPending.order.id, "Race hold", { rushDecision: "ACCEPT_AND_PREEMPT" }, ws, {
+      expectedQueueVersion: rushPending.queueVersion,
+    })
+      .then(() => ({ status: 200 }))
+      .catch((err: unknown) => ({ status: (err as { status?: number })?.status ?? 500 })),
+  ]);
+  const h2Statuses = [priceRace.status, holdRace.status].sort();
+  const revPostH2 = await getCurrentRevision(ws);
+  assert.equal(priceRace.status, 200);
+  if (holdRace.status === 409) {
+    assert.deepEqual(h2Statuses, [200, 409]);
+    assert.equal(revPostH2, revPreH2 + 1);
+  } else {
+    assert.equal(holdRace.status, 200);
+    assert.equal(revPostH2, revPreH2 + 2);
+  }
+
+  // H-3: Hold on rush order forces rushDecision === "HOLD_AND_WA" even if caller passed ACCEPT_AND_PREEMPT.
+  const h3Target =
+    holdRace.status === 200
+      ? await runAuditAgent(
+          {
+            inspection: makeInspection([makePage({ pageNumber: 1 })], "h3-rush.pdf"),
+            customerName: "H3 Rush",
+            customerPhone: "0812-2005",
+            bindingType: "LAKBAN",
+            coverColor: "NONE",
+            isRush: true,
+          },
+          ws,
+        )
+      : rushPending;
+  const latestQv = (await getDashboardState(ws)).queueVersion;
+  const heldRush = await holdOrder(
+    h3Target.order.id,
+    "Konfirmasi konflik",
+    { rushDecision: "ACCEPT_AND_PREEMPT" },
+    ws,
+    { expectedQueueVersion: latestQv },
+  );
+  assert.equal(heldRush.order.status, "HELD");
+  assert.equal(heldRush.order.hitlDecisions?.rushDecision, "HOLD_AND_WA");
+
+  // M-1: Direct approveOrder with HOLD_AND_WA throws HTTP 400.
+  const pendingM1 = await runAuditAgent(
+    {
+      inspection: makeInspection([makePage({ pageNumber: 1 })], "m1.pdf"),
+      customerName: "M1",
+      customerPhone: "0812-2002",
+      bindingType: "LAKBAN",
+      coverColor: "NONE",
+      isRush: true,
+    },
+    ws,
+  );
+  await assert.rejects(
+    () =>
+      approveOrder(
+        pendingM1.order.id,
+        {
+          convertAccidentalColorToBw: false,
+          autoScaleNarrowMargin: false,
+          splitPaperTrays: false,
+          rushDecision: "HOLD_AND_WA",
+        },
+        { workspaceId: ws, expectedQueueVersion: pendingM1.queueVersion },
+      ),
+    (err: unknown) => (err as { status?: number })?.status === 400,
+  );
+
+  // H-4 & H-5: IN_PROGRESS bounds + binding order precedence + persistent isDelayed across 2nd rush order.
+  const { computeScheduleWithReplan } = await import("./scheduler");
+  const now = new Date("2026-12-27T05:00:00.000Z");
+  const at = (m: number) => new Date(now.getTime() + m * 60_000).toISOString();
+  const h5Result = computeScheduleWithReplan({
+    inspection: makeInspection([makePage({ pageNumber: 1, colorType: "FULL_COLOR", colorRatio: 0.12 })]),
+    bindingType: "NONE",
+    isRush: true,
+    existingOrders: [
+      { id: "o-early", orderCode: "#CT-030", customerName: "Early", deadlineAt: at(10), status: "APPROVED", createdAt: at(-20) },
+      { id: "o-late-color", orderCode: "#CT-031", customerName: "ColorEarly", deadlineAt: at(60), status: "APPROVED", createdAt: at(-5) },
+    ],
+    existingJobs: [
+      // Early order has BW ending at +5, Binding queued at +5..+15 (already past +10 deadline!).
+      { id: "j-e-bw", orderId: "o-early", machineType: "BW_PRINTER", pageRanges: "1", paperSize: "A4", estimatedMinutes: 5, startAt: at(0), endAt: at(5), status: "IN_PROGRESS", isDelayed: true },
+      { id: "j-e-bind", orderId: "o-early", machineType: "BINDING_STATION", pageRanges: "1", paperSize: "A4", estimatedMinutes: 10, startAt: at(5), endAt: at(15), status: "QUEUED", isDelayed: true },
+      // Later order happened to start earlier on Color printer (0..2), Binding queued at +15..+25.
+      { id: "j-c-col", orderId: "o-late-color", machineType: "COLOR_PRINTER", pageRanges: "1", paperSize: "A4", estimatedMinutes: 2, startAt: at(0), endAt: at(2), status: "QUEUED", isDelayed: false },
+      { id: "j-c-bind", orderId: "o-late-color", machineType: "BINDING_STATION", pageRanges: "1", paperSize: "A4", estimatedMinutes: 10, startAt: at(15), endAt: at(25), status: "QUEUED", isDelayed: false },
+    ],
+    now,
+    newOrderDeadlineAt: at(60),
+  });
+  const earlyBind = h5Result.replannedExistingJobs.find((j) => j.id === "j-e-bind")!;
+  const lateBind = h5Result.replannedExistingJobs.find((j) => j.id === "j-c-bind")!;
+  // H-5: still-late job keeps isDelayed=true even though impactedOrders is empty (not worsened).
+  assert.equal(h5Result.simulation.impactedOrders.length, 0);
+  assert.equal(earlyBind.isDelayed, true);
+  // H-4: earlier binding order stays ahead of later order that started earlier on Color printer.
+  assert.ok(Date.parse(earlyBind.endAt) <= Date.parse(lateBind.startAt));
+
+  // M-2: Self-delay conflict with empty impactedOrders still emits RUSH_DEADLINE_CONFLICT (never ALL_CLEAR).
+  const tightSchedule = simulateMachineSchedule({
+    inspection: makeInspection([makePage({ pageNumber: 1 })]),
+    bindingType: "HARD_COVER",
+    isRush: true,
+    existingOrders: [],
+    existingJobs: [],
+    now,
+    newOrderDeadlineAt: at(5),
+  });
+  assert.equal(tightSchedule.hasConflict, true);
+  assert.equal(tightSchedule.impactedOrders.length, 0);
+  const tightRisks = detectPrintRisks(makeInspection([makePage({ pageNumber: 1 })]), "HARD_COVER", [], tightSchedule);
+  assert.ok(tightRisks.some((r) => r.code === "RUSH_DEADLINE_CONFLICT" && r.severity === "CRITICAL"));
+  assert.ok(!tightRisks.some((r) => r.code === "ALL_CLEAR"));
+
+  // M-3: Color-only order with NONE binding does NOT inherit BW_PRINTER tail (+20m) into its finish time.
+  const colorOnly = simulateMachineSchedule({
+    inspection: makeInspection([makePage({ pageNumber: 1, colorType: "FULL_COLOR", colorRatio: 0.2 })]),
+    bindingType: "NONE",
+    isRush: false,
+    existingOrders: [
+      { id: "o-bw", orderCode: "#CT-040", customerName: "BW Long", deadlineAt: at(60), status: "APPROVED" },
+    ],
+    existingJobs: [
+      { id: "j-bw", orderId: "o-bw", machineType: "BW_PRINTER", pageRanges: "1-100", paperSize: "A4", estimatedMinutes: 20, startAt: at(0), endAt: at(20), status: "QUEUED", isDelayed: false },
+    ],
+    now,
+  });
+  assert.equal(colorOnly.estimatedFinishRegular, at(1));
+
+  // H-6: inspectPdfDocumentTool recomputes spoofed colorType/marginRisk from raw numeric metrics.
+  const spoofedMetrics = inspectPdfDocumentTool(
+    makeInspection([
+      makePage({ pageNumber: 1, colorRatio: 0.92, colorType: "BW", leftMarginMm: 5, marginRisk: false }),
+    ]),
+  );
+  assert.equal(spoofedMetrics.bwPages, 0);
+  assert.equal(spoofedMetrics.fullColorPages, 1);
+  assert.deepEqual(spoofedMetrics.marginRiskPages, [1]);
+
+  // H-6: POST /api/agent/audit rejects past deadlineAt with HTTP 400.
+  const pastRes = await postAudit(
+    new NextRequest("http://localhost/api/agent/audit", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({
+        inspection: makeInspection([makePage({ pageNumber: 1 })]),
+        customerName: "Past",
+        customerPhone: "0812-2003",
+        bindingType: "LAKBAN",
+        coverColor: "NONE",
+        isRush: false,
+        deadlineAt: new Date(Date.now() - 30 * 60_000).toISOString(),
+      }),
+    }),
+  );
+  assert.equal(pastRes.status, 400);
+
+  // L-2: POST /api/agent/audit accepts ISO-8601 deadlineAt with +07:00 WIB offset.
+  const futureWib = new Date(Date.now() + 2 * 3600_000);
+  const wibIso = `${new Date(futureWib.getTime() + 7 * 3600_000).toISOString().slice(0, 19)}+07:00`;
+  const wibRes = await postAudit(
+    new NextRequest("http://localhost/api/agent/audit", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({
+        inspection: makeInspection([makePage({ pageNumber: 1 })]),
+        customerName: "WIB Offset",
+        customerPhone: "0812-2004",
+        bindingType: "LAKBAN",
+        coverColor: "NONE",
+        isRush: false,
+        deadlineAt: wibIso,
+      }),
+    }),
+  );
+  assert.equal(wibRes.status, 200);
+});

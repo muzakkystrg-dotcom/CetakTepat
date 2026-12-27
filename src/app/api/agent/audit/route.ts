@@ -17,7 +17,7 @@ const auditSchema = z.object({
   coverColor: z.enum(["NONE", "BIRU", "MERAH", "HIJAU", "KUNING"]),
   isRush: z.boolean(),
   deadlineMinutesFromNow: z.number().finite().int().min(5).max(1440).optional(),
-  deadlineAt: z.string().datetime().optional(),
+  deadlineAt: z.string().datetime({ offset: true }).optional(),
   customerNote: z.string().max(1000).optional(),
   scenarioId: z.string().max(100).optional(),
 });
@@ -28,6 +28,18 @@ export async function POST(req: NextRequest) {
     const parsed = await parseJsonBody(req, auditSchema, "Data audit tidak valid.");
     if (!parsed.ok) {
       return applyCookie(parsed.response);
+    }
+
+    if (
+      parsed.data.deadlineAt &&
+      Date.parse(parsed.data.deadlineAt) < Date.now() - 5 * 60_000
+    ) {
+      return applyCookie(
+        NextResponse.json(
+          { error: "Target waktu ambil tidak boleh di masa lampau." },
+          { status: 400 },
+        ),
+      );
     }
 
     await ensureWorkspaceSeeded(workspaceId);

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { createCanvas } from "@napi-rs/canvas";
-import { PDFDocument } from "pdf-lib";
+import { PDFDocument, StandardFonts } from "pdf-lib";
 import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import { MARGIN_THRESHOLD_MM } from "../constants";
 import type { OrderWithDetails, PdfInspectionResult } from "../types";
@@ -18,7 +18,7 @@ import {
   ptToMm,
   validatePdfInspectionResult,
 } from "./inspector";
-import { generateWorkTicketPdf } from "./ticket";
+import { generateWorkTicketPdf, wrapText } from "./ticket";
 
 test("ptToMm converts PDF points to millimeters accurately", () => {
   assert.ok(Math.abs(ptToMm(72) - 25.4) < 0.001);
@@ -177,6 +177,53 @@ test("validatePdfInspectionResult accepts valid payloads and rejects invalid one
   assert.throws(() =>
     validatePdfInspectionResult({ ...valid, marginRiskPages: [5] }),
   );
+  // H-6 strict cross-field invariants
+  assert.throws(() =>
+    validatePdfInspectionResult({
+      ...valid,
+      pages: [{ ...valid.pages[0], leftMarginMm: 5, marginRisk: false }, valid.pages[1]],
+    }),
+  );
+  assert.throws(() =>
+    validatePdfInspectionResult({
+      ...valid,
+      pages: [{ ...valid.pages[0], colorRatio: 0.92, colorType: "BW" }, valid.pages[1]],
+    }),
+  );
+  assert.throws(() =>
+    validatePdfInspectionResult({ ...valid, marginRiskPages: [] }),
+  );
+  assert.throws(() =>
+    validatePdfInspectionResult({ ...valid, paperSizes: ["A4"] }),
+  );
+  assert.throws(() =>
+    validatePdfInspectionResult({ ...valid, hasMixedPaperSizes: false }),
+  );
+});
+
+test("H-7: computeMinLeftMarginMm preserves /UserUnit scale and evaluates all 4 rotated text corners", () => {
+  // /UserUnit = 2 on Rotate 180 A4: viewport scales X by -2 and translates by 2 * 595.28 = 1190.56pt
+  const userUnit2Rot180Vp = [-2, 0, 0, 2, 1190.56, 0];
+  const rot180Margin = computeMinLeftMarginMm(
+    [{ str: "Terbalik", transform: [12, 0, 0, 12, 460, 700], width: 100, height: 12 }],
+    420,
+    userUnit2Rot180Vp,
+  );
+  // Visual left edge = (-2 * 560 + 1190.56) = 70.56pt -> ~24.89mm (2x unscaled 12.45mm)
+  assert.ok(Math.abs(rot180Margin - 24.89) < 0.05);
+
+  // 135 deg rotation: baseline goes (-0.707, +0.707), ascender goes (-0.707, -0.707)
+  // Corner P3 (e + ux*w + vx*h) reaches strictly left of P0, P1, and P2
+  const s = Math.SQRT1_2;
+  const rot135Item = {
+    str: "Miring",
+    transform: [-12 * s, 12 * s, -12 * s, -12 * s, 200, 300],
+    width: 100,
+    height: 20,
+  };
+  const margin135 = computeMinLeftMarginMm([rot135Item], 210, [1, 0, 0, -1, 0, 841.89]);
+  const expectedXPt = 200 - 100 * s - 20 * s;
+  assert.ok(Math.abs(margin135 - ptToMm(expectedXPt)) < 0.05);
 });
 
 test("H-11: applyAffineTransform and computeMinLeftMarginMm handle shifted CropBox and Rotate 180", () => {
@@ -435,17 +482,23 @@ test("generateWorkTicketPdf produces a valid parseable PDF for full and minimal 
   assert.equal(loadedMin.getPageCount(), 1);
 });
 
-async function extractTicketText(bytes: Uint8Array): Promise<string> {
+async function extractTicketPageTexts(bytes: Uint8Array): Promise<string[]> {
   const doc = await pdfjsLib.getDocument({ data: bytes.slice(), useSystemFonts: true }).promise;
   try {
-    const page = await doc.getPage(1);
-    const tc = await page.getTextContent();
-    return tc.items
-      .flatMap((it) => ("str" in it ? [it.str] : []))
-      .join(" ");
+    const out: string[] = [];
+    for (let i = 1; i <= doc.numPages; i++) {
+      const page = await doc.getPage(i);
+      const tc = await page.getTextContent();
+      out.push(tc.items.flatMap((it) => ("str" in it ? [it.str] : [])).join(" "));
+    }
+    return out;
   } finally {
     await doc.destroy();
   }
+}
+
+async function extractTicketText(bytes: Uint8Array): Promise<string> {
+  return (await extractTicketPageTexts(bytes))[0] ?? "";
 }
 
 test("M-2 & L-2: work ticket hides KILAT when rejected, mirrors color margin/tray rules, and wraps long lines cleanly", async () => {
@@ -507,4 +560,139 @@ test("M-2 & L-2: work ticket hides KILAT when rejected, mirrors color margin/tra
   // Color printer card must carry auto-scale 94% and tray separation notes
   assert.ok(text.includes("hal. warna margin sempit: 2"));
   assert.ok(text.includes("Pisahkan tray kertas sesuai ukuran (A4 + F4) agar halaman warna tidak terpotong."));
+});
+
+test("M-5: BW card omits narrow-margin and F4 tray warnings when only color pages have them", async () => {
+  const colorOnlyRiskOrder: OrderWithDetails = {
+    id: "ord-m5",
+    orderCode: "#CT-105",
+    customerName: "Bima Saputra",
+    customerPhone: "0812-0000-0105",
+    fileName: "laporan-m5.pdf",
+    pageCount: 4,
+    bindingType: "LAKBAN",
+    coverColor: "NONE",
+    isRush: false,
+    deadlineAt: "2026-12-27T06:00:00.000Z",
+    customerNote: "",
+    status: "APPROVED",
+    quoteStandard: 5000,
+    quoteFinal: 5000,
+    savingsAmount: 0,
+    riskSummaryJson: "[]",
+    hitlDecisionsJson: "{}",
+    auditQueueVersion: null,
+    createdAt: "2026-12-27T04:00:00.000Z",
+    pages: [
+      { id: 1, orderId: "ord-m5", pageNumber: 1, paperSize: "A4", widthMm: 210, heightMm: 297, colorType: "BW", colorRatio: 0, leftMarginMm: 22, marginRisk: false },
+      { id: 2, orderId: "ord-m5", pageNumber: 2, paperSize: "A4", widthMm: 210, heightMm: 297, colorType: "BW", colorRatio: 0, leftMarginMm: 22, marginRisk: false },
+      { id: 3, orderId: "ord-m5", pageNumber: 3, paperSize: "F4", widthMm: 215, heightMm: 330, colorType: "FULL_COLOR", colorRatio: 0.25, leftMarginMm: 8, marginRisk: true },
+      { id: 4, orderId: "ord-m5", pageNumber: 4, paperSize: "A4", widthMm: 210, heightMm: 297, colorType: "FULL_COLOR", colorRatio: 0.22, leftMarginMm: 22, marginRisk: false },
+    ],
+    machineJobs: [
+      { id: "mj-bw", orderId: "ord-m5", machineType: "BW_PRINTER", pageRanges: "1-2", paperSize: "A4", estimatedMinutes: 1, startAt: "2026-12-27T04:05:00.000Z", endAt: "2026-12-27T04:06:00.000Z", status: "QUEUED", isDelayed: false },
+      { id: "mj-col", orderId: "ord-m5", machineType: "COLOR_PRINTER", pageRanges: "3-4", paperSize: "A4 + F4", estimatedMinutes: 1, startAt: "2026-12-27T04:05:00.000Z", endAt: "2026-12-27T04:06:00.000Z", status: "QUEUED", isDelayed: false },
+      { id: "mj-bind", orderId: "ord-m5", machineType: "BINDING_STATION", pageRanges: "1-4", paperSize: "A4 + F4", estimatedMinutes: 4, startAt: "2026-12-27T04:06:00.000Z", endAt: "2026-12-27T04:10:00.000Z", status: "QUEUED", isDelayed: false },
+    ],
+    traces: [],
+    waNotifications: [],
+    risks: [],
+    hitlDecisions: {
+      convertAccidentalColorToBw: false,
+      autoScaleNarrowMargin: true,
+      splitPaperTrays: true,
+      rushDecision: null,
+    },
+  };
+
+  const bytes = await generateWorkTicketPdf(colorOnlyRiskOrder);
+  const text = await extractTicketText(bytes);
+  const bwIdx = text.indexOf("1. Printer BW Cepat");
+  const colorIdx = text.indexOf("2. Printer Warna");
+  const bindIdx = text.indexOf("3. Meja Jilid");
+  assert.ok(bwIdx >= 0 && colorIdx > bwIdx && bindIdx > colorIdx);
+
+  const bwSection = text.slice(bwIdx, colorIdx);
+  const colorSection = text.slice(colorIdx, bindIdx);
+  assert.ok(bwSection.includes("Margin kiri seluruh halaman aman"));
+  assert.ok(!bwSection.includes("Auto-scale 94%"));
+  assert.ok(!bwSection.includes("Pisahkan tray kertas"));
+  assert.ok(colorSection.includes("Auto-scale 94%"));
+  assert.ok(colorSection.includes("hal. warna margin sempit: 3"));
+  assert.ok(colorSection.includes("Pisahkan tray kertas sesuai ukuran (F4 + A4)"));
+});
+
+test("M-4: wrapText adds ellipsis for maxLines=1 and ticket overflows cleanly across A4 pages", async () => {
+  const probe = await PDFDocument.create();
+  const font = await probe.embedFont(StandardFonts.Helvetica);
+  const truncated = wrapText("Nama Pelanggan Panjang Sekali Untuk Satu Baris", font, 8.2, 85, 1);
+  assert.equal(truncated.length, 1);
+  assert.ok(truncated[0].endsWith("..."));
+  assert.ok(font.widthOfTextAtSize(truncated[0], 8.2) <= 85);
+
+  const longRanges = Array.from({ length: 40 }, (_, i) => `${i * 3 + 1}-${i * 3 + 2}`).join(", ");
+  const overflowOrder: OrderWithDetails = {
+    id: "ord-m4",
+    orderCode: "#CT-104",
+    customerName: "Dewi Anggraini",
+    customerPhone: "0812-0000-0104",
+    fileName: "dokumen-multi-halaman-overflow.pdf",
+    pageCount: 120,
+    bindingType: "HARD_COVER",
+    coverColor: "BIRU",
+    isRush: false,
+    deadlineAt: "2026-12-27T08:00:00.000Z",
+    customerNote: "Catatan sangat panjang ".repeat(14),
+    status: "APPROVED",
+    quoteStandard: 90000,
+    quoteFinal: 72000,
+    savingsAmount: 18000,
+    riskSummaryJson: "[]",
+    hitlDecisionsJson: "{}",
+    auditQueueVersion: null,
+    createdAt: "2026-12-27T04:00:00.000Z",
+    pages: Array.from({ length: 120 }, (_, idx) => {
+      const p = idx + 1;
+      const isF4 = p % 2 === 0;
+      const isLink = p % 3 === 0 && p <= 45;
+      const isFull = p % 3 === 1 && p <= 45;
+      const isNarrow = p <= 90;
+      return {
+        id: p,
+        orderId: "ord-m4",
+        pageNumber: p,
+        paperSize: isF4 ? "F4" : "A4",
+        widthMm: isF4 ? 215 : 210,
+        heightMm: isF4 ? 330 : 297,
+        colorType: isFull ? "FULL_COLOR" : isLink ? "ACCIDENTAL_COLOR" : "BW",
+        colorRatio: isFull ? 0.2 : isLink ? 0.01 : 0,
+        leftMarginMm: isNarrow ? 8.5 : 22,
+        marginRisk: isNarrow,
+      };
+    }),
+    machineJobs: [
+      { id: "mj-bw", orderId: "ord-m4", machineType: "BW_PRINTER", pageRanges: longRanges, paperSize: "A4 + F4", estimatedMinutes: 3, startAt: "2026-12-27T04:05:00.000Z", endAt: "2026-12-27T04:08:00.000Z", status: "QUEUED", isDelayed: false },
+      { id: "mj-col", orderId: "ord-m4", machineType: "COLOR_PRINTER", pageRanges: longRanges, paperSize: "A4 + F4", estimatedMinutes: 6, startAt: "2026-12-27T04:05:00.000Z", endAt: "2026-12-27T04:11:00.000Z", status: "QUEUED", isDelayed: false },
+      { id: "mj-bind", orderId: "ord-m4", machineType: "BINDING_STATION", pageRanges: "1-120", paperSize: "A4 + F4", estimatedMinutes: 25, startAt: "2026-12-27T04:11:00.000Z", endAt: "2026-12-27T04:36:00.000Z", status: "QUEUED", isDelayed: false },
+    ],
+    traces: [],
+    waNotifications: [],
+    risks: [],
+    hitlDecisions: {
+      convertAccidentalColorToBw: true,
+      autoScaleNarrowMargin: true,
+      splitPaperTrays: true,
+      rushDecision: null,
+      overrideReason: "Alasan panjang ".repeat(14),
+    },
+  };
+
+  const bytes = await generateWorkTicketPdf(overflowOrder);
+  const loaded = await PDFDocument.load(bytes);
+  assert.ok(loaded.getPageCount() >= 2, `Expected >= 2 pages, got ${loaded.getPageCount()}`);
+
+  const texts = await extractTicketPageTexts(bytes);
+  assert.ok(texts[0].includes(`Hal. 1/${loaded.getPageCount()}`));
+  assert.ok(texts[1].includes(`Hal. 2/${loaded.getPageCount()}`));
+  assert.ok(texts[1].includes("(Lanjutan)"));
 });

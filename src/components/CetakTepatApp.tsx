@@ -517,6 +517,7 @@ export function CetakTepatApp() {
         ...prev,
         [order.id]: {
           ...prev[order.id],
+          refreshedQuote: data.refreshed?.quote,
           stockChecks: data.refreshed?.stockChecks,
           schedule: data.refreshed?.schedule,
           refreshedRisks: data.refreshed?.risks,
@@ -817,10 +818,34 @@ export function CetakTepatApp() {
       const target = dashboard?.orders.find((o) => o.id === orderId);
       if (target?.hitlDecisions) {
         setDecisions(target.hitlDecisions);
+      } else if (target) {
+        const metaSchedule = orderMetas[target.id]?.schedule;
+        const traceSchedule = extractScheduleFromOrder(target);
+        const hasRushConflict = Boolean(
+          metaSchedule?.hasConflict ||
+            traceSchedule?.hasConflict ||
+            target.risks.some((r) => r.code === "RUSH_DEADLINE_CONFLICT"),
+        );
+        const hasMixedPaper = new Set(target.pages.map((p) => p.paperSize)).size > 1;
+        setDecisions({
+          convertAccidentalColorToBw: target.pages.some(
+            (p) => p.colorType === "ACCIDENTAL_COLOR",
+          ),
+          autoScaleNarrowMargin:
+            target.bindingType !== "NONE" &&
+            target.pages.some((p) => p.marginRisk),
+          splitPaperTrays: hasMixedPaper,
+          rushDecision: target.isRush
+            ? hasRushConflict
+              ? "HOLD_AND_WA"
+              : "ACCEPT_AND_PREEMPT"
+            : null,
+          overrideReason: "",
+        });
       }
       navigate("audit", orderId);
     },
-    [dashboard?.orders, navigate],
+    [dashboard?.orders, navigate, orderMetas],
   );
 
   const handleTabChange = useCallback(

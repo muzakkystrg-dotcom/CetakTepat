@@ -28,6 +28,7 @@ import type {
   PageInspection,
   PdfInspectionResult,
   PricingRuleRecord,
+  QuoteBreakdown,
   RiskItem,
   RushDecision,
   ScheduleSimulation,
@@ -71,6 +72,7 @@ export interface AuditFormState {
 
 export interface AuditRuntimeMeta {
   quoteStandard?: number;
+  refreshedQuote?: QuoteBreakdown;
   stockChecks?: StockCheckItem[];
   schedule?: ScheduleSimulation;
   refreshedRisks?: RiskItem[];
@@ -365,29 +367,31 @@ export function AuditWorkspace({
 
   const displayStandardTotal = useMemo(() => {
     if (isLocked && activeOrder) return activeOrder.quoteStandard;
-    if (
-      effectiveIsRush &&
-      effectiveDecisions.rushDecision === "REJECT_RUSH_TO_REGULAR" &&
-      liveQuote
-    ) {
-      return liveQuote.standardTotal;
-    }
-    return activeOrder ? activeOrder.quoteStandard : (liveQuote?.standardTotal ?? 0);
-  }, [
-    isLocked,
-    activeOrder,
-    effectiveIsRush,
-    effectiveDecisions.rushDecision,
-    liveQuote,
-  ]);
+    if (liveQuote) return liveQuote.standardTotal;
+    if (activeMeta?.refreshedQuote) return activeMeta.refreshedQuote.standardTotal;
+    return activeOrder ? activeOrder.quoteStandard : 0;
+  }, [isLocked, activeOrder, liveQuote, activeMeta?.refreshedQuote]);
 
   const displayFinalTotal = useMemo(() => {
     if (isLocked && activeOrder) return activeOrder.quoteFinal;
-    if (!liveQuote) return activeOrder?.quoteFinal ?? 0;
-    return effectiveDecisions.convertAccidentalColorToBw
-      ? liveQuote.ecoTotal
-      : liveQuote.standardTotal;
-  }, [isLocked, activeOrder, liveQuote, effectiveDecisions.convertAccidentalColorToBw]);
+    if (liveQuote) {
+      return effectiveDecisions.convertAccidentalColorToBw
+        ? liveQuote.ecoTotal
+        : liveQuote.standardTotal;
+    }
+    if (activeMeta?.refreshedQuote) {
+      return effectiveDecisions.convertAccidentalColorToBw
+        ? activeMeta.refreshedQuote.ecoTotal
+        : activeMeta.refreshedQuote.standardTotal;
+    }
+    return activeOrder?.quoteFinal ?? 0;
+  }, [
+    isLocked,
+    activeOrder,
+    liveQuote,
+    activeMeta?.refreshedQuote,
+    effectiveDecisions.convertAccidentalColorToBw,
+  ]);
 
   const displaySavings = Math.max(0, displayStandardTotal - displayFinalTotal);
 

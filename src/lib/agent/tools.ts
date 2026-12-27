@@ -16,8 +16,9 @@ import {
   pricingRules,
   waNotifications,
 } from "@/db/schema";
-import { BINDING_LABELS, DEFAULT_PRICING } from "../constants";
+import { BINDING_LABELS, DEFAULT_PRICING, MARGIN_THRESHOLD_MM } from "../constants";
 import { formatRupiah } from "../format";
+import { classifyColorRatio } from "../pdf/inspector";
 import { DEFAULT_WORKSPACE_ID } from "../workspace";
 import type {
   BindingType,
@@ -247,14 +248,16 @@ export function inspectPdfDocumentTool(
     else if (page.paperSize === "F4") f4Pages += 1;
     else otherPages += 1;
 
-    if (page.colorType === "BW") bwPages += 1;
-    else if (page.colorType === "ACCIDENTAL_COLOR") {
+    // H-6: Recompute authoritative colorType & marginRisk from raw numeric metrics.
+    const effectiveColorType = classifyColorRatio(page.colorRatio);
+    if (effectiveColorType === "BW") bwPages += 1;
+    else if (effectiveColorType === "ACCIDENTAL_COLOR") {
       accidentalColorPageNumbers.push(page.pageNumber);
     } else {
       fullColorPageNumbers.push(page.pageNumber);
     }
 
-    if (page.marginRisk) {
+    if (page.leftMarginMm < MARGIN_THRESHOLD_MM) {
       marginRiskPages.push(page.pageNumber);
     }
     if (Number.isFinite(page.leftMarginMm) && page.leftMarginMm < minMarginMm) {
@@ -383,20 +386,33 @@ export function detectPrintRisks(
     }
   }
 
-  if (schedule?.hasConflict && schedule.impactedOrders.length > 0) {
-    const summary = schedule.impactedOrders
-      .map(
-        (imp) =>
-          `${imp.orderCode} (${imp.customerName}) molor ${imp.delayMinutes} menit dari target ${formatWibTime(imp.deadlineAt)}`,
-      )
-      .join("; ");
-    risks.push({
-      id: "risk-rush-conflict",
-      severity: "CRITICAL",
-      code: "RUSH_DEADLINE_CONFLICT",
-      title: `Konflik antrean order kilat (${schedule.impactedOrders.length} order terdampak)`,
-      detail: `Menyela antrean menyebabkan ${summary}.`,
-    });
+  if (schedule?.hasConflict) {
+    if (schedule.impactedOrders.length > 0) {
+      const summary = schedule.impactedOrders
+        .map(
+          (imp) =>
+            `${imp.orderCode} (${imp.customerName}) molor ${imp.delayMinutes} menit dari target ${formatWibTime(imp.deadlineAt)}`,
+        )
+        .join("; ");
+      risks.push({
+        id: "risk-rush-conflict",
+        severity: "CRITICAL",
+        code: "RUSH_DEADLINE_CONFLICT",
+        title: `Konflik antrean order kilat (${schedule.impactedOrders.length} order terdampak)`,
+        detail: `Menyela antrean menyebabkan ${summary}.`,
+      });
+    } else {
+      const rushFinishLabel = schedule.estimatedFinishRush
+        ? formatWibTime(schedule.estimatedFinishRush)
+        : formatWibTime(schedule.estimatedFinishRegular);
+      risks.push({
+        id: "risk-rush-conflict",
+        severity: "CRITICAL",
+        code: "RUSH_DEADLINE_CONFLICT",
+        title: "Deadline order kilat tidak terkejar",
+        detail: `Estimasi selesai tercepat (${rushFinishLabel}) tetap melewati target deadline order ini. Pertimbangkan menolak kilat atau menahan order untuk konfirmasi.`,
+      });
+    }
   }
 
   const hasCriticalOrWarning = risks.some(
@@ -780,6 +796,13 @@ export async function commitOrderAndDispatch(
   state: DashboardState;
 }> {
   await ensureSchema();
+  if (decisions.rushDecision === "HOLD_AND_WA") {
+    throw new AgentHttpError(
+      400,
+      "Gunakan endpoint tahan order (/hold) untuk keputusan HOLD_AND_WA.",
+    );
+  }
+
   const startedAt = Date.now();
   const now = new Date();
   now.setSeconds(0, 0);
@@ -889,6 +912,8 @@ export async function commitOrderAndDispatch(
       customerName: o.customerName,
       deadlineAt: o.deadlineAt,
       status: o.status,
+      isRush: o.isRush,
+      createdAt: o.createdAt,
     })),
     now,
     newOrderDeadlineAt: orderRow.deadlineAt,

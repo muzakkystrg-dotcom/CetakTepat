@@ -210,6 +210,8 @@ async function buildConflictPayload(params: {
       customerName: o.customerName,
       deadlineAt: o.deadlineAt,
       status: o.status,
+      isRush: o.isRush,
+      createdAt: o.createdAt,
     })),
     now,
     newOrderDeadlineAt: orderRow.deadlineAt,
@@ -428,6 +430,8 @@ export async function runAuditAgent(
       customerName: o.customerName,
       deadlineAt: o.deadlineAt,
       status: o.status,
+      isRush: o.isRush,
+      createdAt: o.createdAt,
     })),
     now,
     newOrderDeadlineAt: effectiveDeadlineAt,
@@ -625,6 +629,13 @@ export async function approveOrder(
   waNotification: WaNotificationRecord;
   state: DashboardState;
 }> {
+  if (decisions.rushDecision === "HOLD_AND_WA") {
+    throw new AgentHttpError(
+      400,
+      "Gunakan endpoint tahan order (/hold) untuk keputusan HOLD_AND_WA.",
+    );
+  }
+
   const workspaceId = options?.workspaceId ?? DEFAULT_WORKSPACE_ID;
   const expectedQueueVersion = options?.expectedQueueVersion;
 
@@ -732,7 +743,7 @@ export async function holdOrder(
     }
   }
 
-  const [traceRows, pageRows] = await Promise.all([
+  const [traceRows, pageRows, currentRev] = await Promise.all([
     db
       .select()
       .from(agentTraces)
@@ -741,6 +752,7 @@ export async function holdOrder(
       .select()
       .from(orderPages)
       .where(and(eq(orderPages.orderId, orderId), eq(orderPages.workspaceId, workspaceId))),
+    getCurrentRevision(workspaceId),
   ]);
   const maxStep = traceRows.reduce((acc, t) => Math.max(acc, t.stepIndex), 0);
   const nowIso = new Date().toISOString();
@@ -758,7 +770,8 @@ export async function holdOrder(
       convertAccidentalColorToBw: decisions?.convertAccidentalColorToBw ?? false,
       autoScaleNarrowMargin: decisions?.autoScaleNarrowMargin ?? false,
       splitPaperTrays: decisions?.splitPaperTrays ?? false,
-      rushDecision: orderRow.isRush ? (decisions?.rushDecision ?? "HOLD_AND_WA") : null,
+      // H-3: Held orders must always carry HOLD_AND_WA (for rush) or null (for non-rush).
+      rushDecision: orderRow.isRush ? "HOLD_AND_WA" : null,
       overrideReason: holdReason,
     },
     {
@@ -803,6 +816,11 @@ export async function holdOrder(
     {
       sql: `INSERT INTO order_decisions (order_id, workspace_id, decision, created_at) VALUES (?, ?, 'HOLD', ?)`,
       params: [orderId, workspaceId, nowIso],
+    },
+    // H-2: Atomic revision lock ensures concurrent pricing/inventory/approve cannot both succeed with hold.
+    {
+      sql: `INSERT INTO workspace_revisions (workspace_id, revision, updated_at) VALUES (?, ?, ?)`,
+      params: [workspaceId, currentRev + 1, nowIso],
     },
     {
       sql: `UPDATE orders SET status = 'HELD', quote_final = ?, savings_amount = ?, hitl_decisions_json = ? WHERE id = ? AND workspace_id = ? AND status = 'AWAITING_APPROVAL'`,
@@ -851,6 +869,16 @@ export async function holdOrder(
       throw new AgentHttpError(
         409,
         "Order ini sudah diproses oleh keputusan operator sebelumnya.",
+      );
+    }
+    if (isSqlConstraintError(err, "workspace_revisions")) {
+      throw new QueueConflictError(
+        await buildConflictPayload({
+          orderId,
+          workspaceId,
+          expectedQueueVersion: effectiveExpected ?? `qv-r${currentRev}`,
+          decisions: decisions ?? {},
+        }),
       );
     }
     throw err;

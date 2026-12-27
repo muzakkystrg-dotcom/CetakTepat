@@ -107,14 +107,14 @@ export function Topbar({
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <span
-            className="inline-flex min-h-[32px] items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-background)] px-1.5 py-1 text-[11px] font-medium text-[var(--color-secondary)] sm:gap-1.5 sm:px-2 sm:text-xs"
+            className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-background)] px-1.5 py-1 text-[11px] font-medium text-[var(--color-secondary)] sm:gap-1.5 sm:px-2 sm:text-xs"
             title="Mode mesin orkestrasi agen saat ini"
           >
             <Cpu aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--color-primary)]" />
-            <span className="mono hidden md:inline">
+            <span className="mono hidden whitespace-nowrap md:inline">
               {engineMode === "gemini" ? "Det + Gemini" : "Deterministik"}
             </span>
-            <span className="mono md:hidden">
+            <span className="mono whitespace-nowrap md:hidden">
               {engineMode === "gemini" ? "Gemini" : "Det"}
             </span>
           </span>
@@ -123,7 +123,7 @@ export function Topbar({
             type="button"
             onClick={onResetDemo}
             disabled={isResetting}
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-destructive-border)] bg-[var(--color-card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--color-destructive-ink)] transition-colors hover:bg-[var(--color-destructive-soft)] disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[34px]"
+            className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-md)] border border-[var(--color-destructive-border)] bg-[var(--color-card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--color-destructive-ink)] transition-colors hover:bg-[var(--color-destructive-soft)] disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[34px]"
           >
             <RotateCcw aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${isResetting ? "animate-spin" : ""}`} />
             <span className="hidden sm:inline">

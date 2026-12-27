@@ -78,7 +78,23 @@ function formatWibTime(iso: string): string {
   return `${formatted.replace(".", ":")} WIB`;
 }
 
-function wrapText(
+function truncateWithEllipsis(
+  text: string,
+  font: PDFFont,
+  size: number,
+  maxWidth: number,
+): string {
+  if (font.widthOfTextAtSize(text, size) <= maxWidth) {
+    return text;
+  }
+  let out = text;
+  while (out.length > 1 && font.widthOfTextAtSize(`${out}...`, size) > maxWidth) {
+    out = out.slice(0, -1).trimEnd();
+  }
+  return `${out}...`;
+}
+
+export function wrapText(
   text: string,
   font: PDFFont,
   size: number,
@@ -86,32 +102,42 @@ function wrapText(
   maxLines = 3,
 ): string[] {
   const cleaned = safeText(text);
-  if (!cleaned) return [];
+  if (!cleaned || maxLines <= 0) return [];
+
+  if (maxLines === 1) {
+    return [truncateWithEllipsis(cleaned, font, size, maxWidth)];
+  }
 
   const words = cleaned.split(" ");
   const lines: string[] = [];
   let current = "";
 
-  for (const word of words) {
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
     const candidate = current ? `${current} ${word}` : word;
     if (font.widthOfTextAtSize(candidate, size) <= maxWidth) {
       current = candidate;
+      continue;
+    }
+
+    if (lines.length === maxLines - 1) {
+      const remainder = [current, ...words.slice(i)].filter(Boolean).join(" ");
+      lines.push(truncateWithEllipsis(remainder, font, size, maxWidth));
+      return lines;
+    }
+
+    if (current) {
+      lines.push(current);
+      current =
+        font.widthOfTextAtSize(word, size) <= maxWidth
+          ? word
+          : truncateWithEllipsis(word, font, size, maxWidth);
     } else {
-      if (current) lines.push(current);
-      if (lines.length === maxLines - 1) {
-        let tail = word;
-        while (
-          tail.length > 3 &&
-          font.widthOfTextAtSize(`${tail}...`, size) > maxWidth
-        ) {
-          tail = tail.slice(0, -1);
-        }
-        current = tail === word ? word : `${tail}...`;
-        break;
-      }
-      current = word;
+      lines.push(truncateWithEllipsis(word, font, size, maxWidth));
+      current = "";
     }
   }
+
   if (current && lines.length < maxLines) {
     lines.push(current);
   }
@@ -189,6 +215,45 @@ function statusMeta(status: string): {
   }
 }
 
+interface MachineCardLayout {
+  headerH: number;
+  metaH: number;
+  lineHeight: number;
+  cardH: number;
+  pageRangeLines: string[];
+  wrappedLines: string[];
+}
+
+function measureMachineCard(params: {
+  job?: MachineJobRecord;
+  lines: string[];
+  emptyText: string;
+  font: PDFFont;
+  mono: PDFFont;
+  monoBold: PDFFont;
+}): MachineCardLayout {
+  const { job, lines, emptyText, font, mono, monoBold } = params;
+  const contentLines = job ? lines : [emptyText];
+  const wrappedLines = contentLines.flatMap((rawLine) =>
+    wrapText(rawLine, job ? font : mono, 8.3, CONTENT_WIDTH - 28, 8),
+  );
+  const pageRangeLines = job
+    ? wrapText(safeText(job.pageRanges), monoBold, 8.5, 185, 3)
+    : [];
+  const lineHeight = 11.5;
+  const headerH = 26;
+  const metaH = job ? Math.max(34, 16 + pageRangeLines.length * 10.5 + 8) : 0;
+  const bodyH = Math.max(22, wrappedLines.length * lineHeight + 12);
+  return {
+    headerH,
+    metaH,
+    lineHeight,
+    cardH: headerH + metaH + bodyH,
+    pageRangeLines,
+    wrappedLines,
+  };
+}
+
 function drawMachineCard(
   page: PDFPage,
   params: {
@@ -197,8 +262,7 @@ function drawMachineCard(
     subtitle: string;
     accentColor: ReturnType<typeof rgb>;
     job?: MachineJobRecord;
-    lines: string[];
-    emptyText: string;
+    layout: MachineCardLayout;
     font: PDFFont;
     bold: PDFFont;
     mono: PDFFont;
@@ -211,23 +275,14 @@ function drawMachineCard(
     subtitle,
     accentColor,
     job,
-    lines,
-    emptyText,
+    layout,
     font,
     bold,
     mono,
     monoBold,
   } = params;
 
-  const contentLines = job ? lines : [emptyText];
-  const wrappedLines = contentLines.flatMap((rawLine) =>
-    wrapText(rawLine, job ? font : mono, 8.3, CONTENT_WIDTH - 28, 8),
-  );
-  const lineHeight = 11.5;
-  const headerH = 26;
-  const metaH = job ? 34 : 0;
-  const bodyH = Math.max(22, wrappedLines.length * lineHeight + 12);
-  const cardH = headerH + metaH + bodyH;
+  const { headerH, metaH, lineHeight, cardH, pageRangeLines, wrappedLines } = layout;
   const bottomY = yTop - cardH;
 
   page.drawRectangle({
@@ -294,8 +349,24 @@ function drawMachineCard(
     );
 
     const metaY = yTop - headerH - 13;
-    const cols = [
-      { label: "RENTANG HAL.", value: safeText(job.pageRanges), x: PAGE_MARGIN + 13, w: 185 },
+    page.drawText("RENTANG HAL.", {
+      x: PAGE_MARGIN + 13,
+      y: metaY,
+      size: 6.5,
+      font: bold,
+      color: COLORS.subtle,
+    });
+    pageRangeLines.forEach((seg, idx) => {
+      page.drawText(seg, {
+        x: PAGE_MARGIN + 13,
+        y: metaY - 12 - idx * 10.5,
+        size: 8.5,
+        font: monoBold,
+        color: COLORS.inkDark,
+      });
+    });
+
+    const otherCols = [
       { label: "UKURAN KERTAS", value: safeText(job.paperSize), x: PAGE_MARGIN + 205, w: 100 },
       {
         label: "JADWAL (WIB)",
@@ -304,8 +375,7 @@ function drawMachineCard(
         w: 190,
       },
     ];
-
-    for (const col of cols) {
+    for (const col of otherCols) {
       page.drawText(col.label, {
         x: col.x,
         y: metaY,
@@ -358,7 +428,31 @@ export async function generateWorkTicketPdf(
   const mono = await doc.embedFont(StandardFonts.Courier);
   const monoBold = await doc.embedFont(StandardFonts.CourierBold);
 
-  const page = doc.addPage([A4_WIDTH, A4_HEIGHT]);
+  let page = doc.addPage([A4_WIDTH, A4_HEIGHT]);
+
+  const addContinuationPage = () => {
+    page = doc.addPage([A4_WIDTH, A4_HEIGHT]);
+    const barH = 36;
+    const barBottom = A4_HEIGHT - barH;
+    page.drawRectangle({
+      x: 0,
+      y: barBottom,
+      width: A4_WIDTH,
+      height: barH,
+      color: COLORS.inkNavy,
+    });
+    page.drawText(
+      safeText(`CetakTepat - Tiket Kerja ${order.orderCode} (Lanjutan)`),
+      {
+        x: PAGE_MARGIN,
+        y: barBottom + 13,
+        size: 11,
+        font: bold,
+        color: COLORS.white,
+      },
+    );
+    return barBottom - 20;
+  };
 
   // 1. Header bar in ink navy (#1E3A5F)
   const headerH = 66;
@@ -562,6 +656,12 @@ export async function generateWorkTicketPdf(
 
   y -= hitlH + 18;
 
+  const ensureSpace = (requiredHeight: number) => {
+    if (y - requiredHeight < 48) {
+      y = addContinuationPage();
+    }
+  };
+
   // 3. Machine Instruction Cards
   y = drawSectionTitle(page, "Instruksi Kerja 3 Mesin Produksi", y, bold);
 
@@ -569,37 +669,56 @@ export async function generateWorkTicketPdf(
   const colorJob = order.machineJobs.find((j) => j.machineType === "COLOR_PRINTER");
   const bindJob = order.machineJobs.find((j) => j.machineType === "BINDING_STATION");
 
+  const activeBwPages = order.pages.filter(
+    (p) =>
+      p.colorType === "BW" ||
+      (Boolean(hitl?.convertAccidentalColorToBw) && p.colorType === "ACCIDENTAL_COLOR"),
+  );
+  const bwNarrowPages = activeBwPages
+    .filter((p) => p.marginRisk)
+    .map((p) => p.pageNumber);
+  const bwPaperSizes = Array.from(new Set(activeBwPages.map((p) => p.paperSize)));
+  const bwHasMixedPapers = bwPaperSizes.length > 1;
+
   const bwNotes: string[] = [];
   if (accidentalPages.length > 0 && hitl?.convertAccidentalColorToBw) {
     bwNotes.push(
       `Konversi aktif: hal. link biru (${compressPageRanges(accidentalPages)}) dialihkan ke Printer BW untuk penghematan.`,
     );
   }
-  if (narrowPages.length > 0) {
+  if (bwNarrowPages.length > 0) {
     bwNotes.push(
       hitl?.autoScaleNarrowMargin
-        ? `WAJIB Auto-scale 94% (geser kanan) untuk hal. margin sempit: ${compressPageRanges(narrowPages)}.`
-        : `Perhatian margin kiri < 15 mm pada hal. ${compressPageRanges(narrowPages)} (auto-scale NONAKTIF sesuai keputusan operator).`,
+        ? `WAJIB Auto-scale 94% (geser kanan) untuk hal. margin sempit: ${compressPageRanges(bwNarrowPages)}.`
+        : `Perhatian margin kiri < 15 mm pada hal. ${compressPageRanges(bwNarrowPages)} (auto-scale NONAKTIF sesuai keputusan operator).`,
     );
   } else {
     bwNotes.push("Margin kiri seluruh halaman aman (>= 15 mm). Gunakan skala cetak 100%.");
   }
-  if (hasMixedPapers) {
+  if (bwHasMixedPapers) {
     bwNotes.push(
       hitl?.splitPaperTrays
-        ? "Pisahkan tray kertas sesuai ukuran (A4 vs F4/Folio) agar lampiran tidak terpotong."
-        : "Dokumen memiliki ukuran kertas campuran; verifikasi tray sebelum menekan cetak.",
+        ? `Pisahkan tray kertas sesuai ukuran (${bwPaperSizes.join(" + ")}) agar lampiran tidak terpotong.`
+        : `Halaman BW memiliki ukuran kertas campuran (${bwPaperSizes.join(" + ")}); verifikasi tray sebelum menekan cetak.`,
     );
   }
 
+  const bwLayout = measureMachineCard({
+    job: bwJob,
+    lines: bwNotes,
+    emptyText: "Tidak ada sub-job cetak hitam-putih pada pesanan ini.",
+    font,
+    mono,
+    monoBold,
+  });
+  ensureSpace(bwLayout.cardH);
   y = drawMachineCard(page, {
     yTop: y,
     title: "1. Printer BW Cepat",
     subtitle: "(kecepatan acuan 40 hal./menit)",
     accentColor: COLORS.inkNavy,
     job: bwJob,
-    lines: bwNotes,
-    emptyText: "Tidak ada sub-job cetak hitam-putih pada pesanan ini.",
+    layout: bwLayout,
     font,
     bold,
     mono,
@@ -652,17 +771,25 @@ export async function generateWorkTicketPdf(
     colorNotes.push("Gunakan profil warna standar & kertas sesuai ukuran tertera.");
   }
 
-  y = drawMachineCard(page, {
-    yTop: y,
-    title: "2. Printer Warna",
-    subtitle: "(kecepatan acuan 8 hal./menit)",
-    accentColor: COLORS.amber,
+  const colorLayout = measureMachineCard({
     job: colorJob,
     lines: colorNotes,
     emptyText:
       accidentalPages.length > 0 && hitl?.convertAccidentalColorToBw
         ? `Tidak ada sub-job. Seluruh hal. link biru (${compressPageRanges(accidentalPages)}) dialihkan ke Printer BW.`
         : "Tidak ada sub-job cetak warna pada pesanan ini.",
+    font,
+    mono,
+    monoBold,
+  });
+  ensureSpace(colorLayout.cardH);
+  y = drawMachineCard(page, {
+    yTop: y,
+    title: "2. Printer Warna",
+    subtitle: "(kecepatan acuan 8 hal./menit)",
+    accentColor: COLORS.amber,
+    job: colorJob,
+    layout: colorLayout,
     font,
     bold,
     mono,
@@ -682,21 +809,32 @@ export async function generateWorkTicketPdf(
     bindNotes.push("Pastikan lembar auto-scale 94% tidak terpotong di sisi lem/lakban.");
   }
 
+  const bindLayout = measureMachineCard({
+    job: bindJob,
+    lines: bindNotes,
+    emptyText: "Tanpa jilid. Gabungkan hasil cetak sesuai urutan halaman untuk diserahkan.",
+    font,
+    mono,
+    monoBold,
+  });
+  ensureSpace(bindLayout.cardH);
   y = drawMachineCard(page, {
     yTop: y,
     title: "3. Meja Jilid & Finishing",
     subtitle: "(tahap akhir setelah seluruh cetak selesai)",
     accentColor: COLORS.green,
     job: bindJob,
-    lines: bindNotes,
-    emptyText: "Tanpa jilid. Gabungkan hasil cetak sesuai urutan halaman untuk diserahkan.",
+    layout: bindLayout,
     font,
     bold,
     mono,
     monoBold,
   });
 
-  // 4. Operator sign-off checklist & footer pinned near bottom
+  // 4. Operator sign-off checklist pinned near bottom (break onto continuation page if cramped)
+  if (y < 136) {
+    y = addContinuationPage();
+  }
   const footerTop = Math.min(y - 8, 128);
   page.drawRectangle({
     x: PAGE_MARGIN,
@@ -760,28 +898,33 @@ export async function generateWorkTicketPdf(
     color: COLORS.inkDark,
   });
 
-  page.drawLine({
-    start: { x: PAGE_MARGIN, y: 38 },
-    end: { x: A4_WIDTH - PAGE_MARGIN, y: 38 },
-    thickness: 0.5,
-    color: COLORS.border,
-  });
-  page.drawText(
-    "Dokumen dibuat otomatis setelah persetujuan HITL operator CetakTepat.",
-    {
-      x: PAGE_MARGIN,
+  // Stamp accurate page numbers on every page
+  const allPages = doc.getPages();
+  allPages.forEach((p, idx) => {
+    p.drawLine({
+      start: { x: PAGE_MARGIN, y: 38 },
+      end: { x: A4_WIDTH - PAGE_MARGIN, y: 38 },
+      thickness: 0.5,
+      color: COLORS.border,
+    });
+    p.drawText(
+      "Dokumen dibuat otomatis setelah persetujuan HITL operator CetakTepat.",
+      {
+        x: PAGE_MARGIN,
+        y: 25,
+        size: 7.5,
+        font,
+        color: COLORS.subtle,
+      },
+    );
+    const pageLabel = safeText(`${order.orderCode} | Hal. ${idx + 1}/${allPages.length}`);
+    p.drawText(pageLabel, {
+      x: A4_WIDTH - PAGE_MARGIN - mono.widthOfTextAtSize(pageLabel, 7.5),
       y: 25,
       size: 7.5,
-      font,
+      font: mono,
       color: COLORS.subtle,
-    },
-  );
-  page.drawText(safeText(`${order.orderCode} | Hal. 1/1`), {
-    x: A4_WIDTH - PAGE_MARGIN - mono.widthOfTextAtSize(`${safeText(order.orderCode)} | Hal. 1/1`, 7.5),
-    y: 25,
-    size: 7.5,
-    font: mono,
-    color: COLORS.subtle,
+    });
   });
 
   return doc.save();
