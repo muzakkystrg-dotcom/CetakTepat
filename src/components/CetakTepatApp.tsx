@@ -1,0 +1,1051 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { formatTimeWib, stripThumbnails } from "@/lib/format";
+import type {
+  DashboardState,
+  DemoScenarioMeta,
+  HitlDecisions,
+  InventoryItemRecord,
+  OrderWithDetails,
+  PageInspection,
+  PdfInspectionResult,
+  PricingRuleRecord,
+  QueueConflictPayload,
+  RiskItem,
+  ScheduleSimulation,
+  StockCheckItem,
+  WaNotificationRecord,
+} from "@/lib/types";
+import {
+  AuditWorkspace,
+  extractScheduleFromOrder,
+  type AuditFormState,
+  type AuditRuntimeMeta,
+} from "./AuditWorkspace";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { AlertTriangle, CheckCircle2, Info, X } from "./Icons";
+import { InventoryAndLogs } from "./InventoryAndLogs";
+import { PagePreviewModal } from "./PagePreviewModal";
+import { QueueBoard } from "./QueueBoard";
+import { Topbar, type ActiveTab } from "./Topbar";
+import { WaDrawer } from "./WaDrawer";
+
+interface ToastMessage {
+  kind: "success" | "error" | "info";
+  text: string;
+  retry?: () => void;
+}
+
+const DEFAULT_FORM: AuditFormState = {
+  customerName: "",
+  customerPhone: "",
+  bindingType: "NONE",
+  coverColor: "NONE",
+  isRush: false,
+  deadlineMinutesFromNow: 60,
+  customerNote: "",
+};
+
+const BLANK_UPLOAD_FORM: AuditFormState = {
+  customerName: "",
+  customerPhone: "",
+  bindingType: "NONE",
+  coverColor: "NONE",
+  isRush: false,
+  deadlineMinutesFromNow: 60,
+  customerNote: "",
+};
+
+const DEFAULT_DECISIONS: HitlDecisions = {
+  convertAccidentalColorToBw: true,
+  autoScaleNarrowMargin: true,
+  splitPaperTrays: true,
+  rushDecision: "ACCEPT_AND_PREEMPT",
+  overrideReason: "",
+};
+
+interface AuditApiResponse {
+  order: OrderWithDetails;
+  inspection: PdfInspectionResult;
+  stockChecks?: StockCheckItem[];
+  risks?: RiskItem[];
+  schedule?: ScheduleSimulation;
+  engineUsed?: "gemini" | "deterministic";
+  fallbackReason?: string;
+  queueVersion?: string;
+  state: DashboardState;
+  error?: string;
+}
+
+function sanitizeDecisionsForOrder(
+  raw: HitlDecisions,
+  order: OrderWithDetails,
+  inspection: PdfInspectionResult | null,
+): HitlDecisions {
+  const matchesInspection =
+    inspection !== null &&
+    inspection.fileName === order.fileName &&
+    inspection.pageCount === order.pageCount;
+
+  const accidentalCount = matchesInspection
+    ? inspection.accidentalColorPages
+    : order.pages.filter((p) => p.colorType === "ACCIDENTAL_COLOR").length;
+  const marginRiskCount = matchesInspection
+    ? inspection.marginRiskPages.length
+    : order.pages.filter((p) => p.marginRisk).length;
+  const hasMixedSizes = matchesInspection
+    ? inspection.hasMixedPaperSizes
+    : new Set(order.pages.map((p) => p.paperSize)).size > 1;
+
+  return {
+    ...raw,
+    convertAccidentalColorToBw: accidentalCount > 0 && raw.convertAccidentalColorToBw,
+    autoScaleNarrowMargin:
+      marginRiskCount > 0 && order.bindingType !== "NONE" && raw.autoScaleNarrowMargin,
+    splitPaperTrays: hasMixedSizes && raw.splitPaperTrays,
+  };
+}
+
+function parseTabParam(raw: string | null): ActiveTab {
+  if (raw === "queue" || raw === "inventory" || raw === "audit") return raw;
+  return "audit";
+}
+
+function buildUrlSearch(tab: ActiveTab, orderId: string | null): string {
+  const params = new URLSearchParams();
+  if (tab !== "audit") params.set("tab", tab);
+  if (tab === "audit" && orderId) params.set("order", orderId);
+  const query = params.toString();
+  return query ? `?${query}` : window.location.pathname;
+}
+
+function humanizeRequestError(action: string, serverMessage?: string): string {
+  if (serverMessage && !/^HTTP\s+\d+$/i.test(serverMessage.trim())) {
+    return `${serverMessage} Data Anda tetap aman.`;
+  }
+  return `${action} belum berhasil diproses. Data Anda tetap aman, silakan coba lagi.`;
+}
+
+function WorkspaceSkeleton() {
+  return (
+    <div
+      className="mx-auto max-w-[1440px] space-y-3 p-3 sm:p-4 lg:p-5"
+      aria-busy="true"
+    >
+      <p
+        role="status"
+        className="text-xs font-medium text-[var(--color-muted-foreground)]"
+      >
+        Memuat meja audit &amp; antrean 3 mesin...
+      </p>
+      <div className="grid min-h-[540px] grid-cols-1 items-start gap-4 lg:grid-cols-[310px_minmax(0,1fr)] xl:grid-cols-[310px_minmax(0,1fr)_330px]">
+        <div className="min-h-[540px] space-y-3 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] p-4">
+          <div className="h-4 w-40 rounded bg-[var(--color-muted)]" />
+          <div className="h-20 rounded-[var(--radius-md)] bg-[var(--color-background)]" />
+          <div className="h-20 rounded-[var(--radius-md)] bg-[var(--color-background)]" />
+          <div className="h-20 rounded-[var(--radius-md)] bg-[var(--color-background)]" />
+          <div className="h-24 rounded-[var(--radius-md)] bg-[var(--color-muted)]/60" />
+          <div className="h-9 rounded-[var(--radius-md)] bg-[var(--color-muted)]" />
+        </div>
+        <div className="min-h-[540px] space-y-4 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] p-5">
+          <div className="h-5 w-48 rounded bg-[var(--color-muted)]" />
+          <div className="h-4 w-full max-w-md rounded bg-[var(--color-background)]" />
+          <div className="grid grid-cols-2 gap-3 pt-2 sm:grid-cols-3">
+            <div className="aspect-[210/270] rounded-[var(--radius-md)] bg-[var(--color-background)]" />
+            <div className="aspect-[210/270] rounded-[var(--radius-md)] bg-[var(--color-background)]" />
+            <div className="hidden aspect-[210/270] rounded-[var(--radius-md)] bg-[var(--color-background)] sm:block" />
+          </div>
+          <div className="h-36 rounded-[var(--radius-md)] bg-[var(--color-muted)]/60" />
+        </div>
+        <div className="hidden min-h-[540px] space-y-2.5 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-background)] p-4 xl:block">
+          <div className="h-4 w-44 rounded bg-[var(--color-muted)]" />
+          <div className="h-16 rounded-[var(--radius-md)] bg-white" />
+          <div className="h-16 rounded-[var(--radius-md)] bg-white" />
+          <div className="h-16 rounded-[var(--radius-md)] bg-white" />
+          <div className="h-16 rounded-[var(--radius-md)] bg-white" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function CetakTepatApp() {
+  const [dashboard, setDashboard] = useState<DashboardState | null>(null);
+  const [loadingInitial, setLoadingInitial] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>("audit");
+  const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
+  const [activeInspection, setActiveInspection] = useState<PdfInspectionResult | null>(null);
+  const [activePdfBytes, setActivePdfBytes] = useState<Uint8Array | null>(null);
+  const [orderMetas, setOrderMetas] = useState<Record<string, AuditRuntimeMeta>>({});
+  const [orderQueueVersions, setOrderQueueVersions] = useState<Record<string, string>>({});
+  const [orderConflictMessages, setOrderConflictMessages] = useState<Record<string, string>>({});
+  const [activeScenarioId, setActiveScenarioId] = useState<string | null>(null);
+  const [loadingScenarioId, setLoadingScenarioId] = useState<string | null>(null);
+
+  const [form, setForm] = useState<AuditFormState>(DEFAULT_FORM);
+  const [decisions, setDecisions] = useState<HitlDecisions>(DEFAULT_DECISIONS);
+
+  const [isInspecting, setIsInspecting] = useState(false);
+  const [inspectProgress, setInspectProgress] = useState<{ done: number; total: number } | null>(null);
+  const [isAuditing, setIsAuditing] = useState(false);
+  const [isCommitting, setIsCommitting] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [waPreview, setWaPreview] = useState<WaNotificationRecord | null>(null);
+  const [previewPage, setPreviewPage] = useState<PageInspection | null>(null);
+
+  const showToast = useCallback(
+    (kind: ToastMessage["kind"], text: string, retry?: () => void) => {
+      setToast({ kind, text, retry });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!toast || toast.retry) return;
+    const timer = window.setTimeout(() => setToast(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const navigate = useCallback((tab: ActiveTab, orderId: string | null, replace = false) => {
+    setActiveTab(tab);
+    setActiveOrderId(orderId);
+    if (typeof window === "undefined") return;
+    const nextUrl = buildUrlSearch(tab, orderId);
+    const currentUrl = `${window.location.search || window.location.pathname}`;
+    if (nextUrl === currentUrl) return;
+    if (replace) {
+      window.history.replaceState({ tab, orderId }, "", nextUrl);
+    } else {
+      window.history.pushState({ tab, orderId }, "", nextUrl);
+    }
+  }, []);
+
+  // Read initial URL state and keep browser Back/Forward synced
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    setActiveTab(parseTabParam(params.get("tab")));
+    setActiveOrderId(params.get("order"));
+
+    const handlePopState = () => {
+      const next = new URLSearchParams(window.location.search);
+      setActiveTab(parseTabParam(next.get("tab")));
+      setActiveOrderId(next.get("order"));
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  const fetchState = useCallback(async () => {
+    setLoadingInitial(true);
+    setLoadError(null);
+    try {
+      const res = await fetch("/api/state", { cache: "no-store" });
+      if (!res.ok) throw new Error("Gagal terhubung ke server lokal.");
+      const data = (await res.json()) as DashboardState;
+      setDashboard(data);
+    } catch (err) {
+      setLoadError(
+        err instanceof Error
+          ? `${err.message} Pastikan server aplikasi berjalan lalu muat ulang.`
+          : "Gagal memuat data awal. Pastikan server aplikasi berjalan lalu muat ulang.",
+      );
+    } finally {
+      setLoadingInitial(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchState();
+  }, [fetchState]);
+
+  const activeOrder =
+    dashboard?.orders.find((o) => o.id === activeOrderId) ?? null;
+  const activeMeta = activeOrderId ? (orderMetas[activeOrderId] ?? null) : null;
+  const queueConflictMessage = activeOrderId
+    ? (orderConflictMessages[activeOrderId] ?? null)
+    : null;
+
+  // Dynamic document title reflecting current screen
+  useEffect(() => {
+    if (activeTab === "queue") {
+      document.title = "Antrean 3 Mesin · CetakTepat";
+    } else if (activeTab === "inventory") {
+      document.title = "Stok, Tarif & Log WA · CetakTepat";
+    } else if (activeOrder) {
+      document.title = `Order ${activeOrder.orderCode} · CetakTepat`;
+    } else {
+      document.title = "Meja Audit · CetakTepat";
+    }
+  }, [activeTab, activeOrder]);
+
+  const inspectBytes = useCallback(
+    async (bytes: Uint8Array, fileName: string, fileSizeBytes: number): Promise<PdfInspectionResult> => {
+      setIsInspecting(true);
+      setInspectProgress({ done: 0, total: 1 });
+      try {
+        const mod = await import("@/lib/pdf/inspector");
+        const result = await mod.inspectPdfInBrowser(bytes.slice(), fileName, {
+          fileSizeBytes,
+          renderThumbnails: true,
+          onProgress: (done, total) => setInspectProgress({ done, total }),
+        });
+        setActivePdfBytes(bytes);
+        setActiveInspection(result);
+        return result;
+      } finally {
+        setIsInspecting(false);
+        setInspectProgress(null);
+      }
+    },
+    [],
+  );
+
+  const executeAudit = useCallback(
+    async (
+      inspection: PdfInspectionResult,
+      formInput: AuditFormState,
+      scenarioId?: string,
+    ) => {
+      setIsAuditing(true);
+      try {
+        const res = await fetch("/api/agent/audit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            inspection: stripThumbnails(inspection),
+            customerName: formInput.customerName.trim() || "Pelanggan Sintetis",
+            customerPhone: formInput.customerPhone.trim() || "0812-0000-0199",
+            bindingType: formInput.bindingType,
+            coverColor: formInput.coverColor,
+            isRush: formInput.isRush,
+            deadlineMinutesFromNow: Math.min(
+              720,
+              Math.max(15, Math.round(formInput.deadlineMinutesFromNow || 60)),
+            ),
+            customerNote: formInput.customerNote,
+            scenarioId,
+          }),
+        });
+        const data = (await res.json()) as AuditApiResponse;
+        if (!res.ok) {
+          throw new Error(humanizeRequestError("Audit agen", data.error));
+        }
+
+        const newVersion =
+          data.queueVersion ??
+          data.order.auditQueueVersion ??
+          data.state.queueVersion ??
+          null;
+        setDashboard(data.state);
+        if (newVersion) {
+          setOrderQueueVersions((prev) => ({ ...prev, [data.order.id]: newVersion }));
+        }
+        setOrderConflictMessages((prev) => {
+          const next = { ...prev };
+          delete next[data.order.id];
+          return next;
+        });
+        setOrderMetas((prev) => ({
+          ...prev,
+          [data.order.id]: {
+            quoteStandard: data.order.quoteStandard,
+            stockChecks: data.stockChecks,
+            schedule: data.schedule,
+            engineUsed: data.engineUsed,
+            fallbackReason: data.fallbackReason,
+          },
+        }));
+        navigate("audit", data.order.id);
+        setDecisions({
+          convertAccidentalColorToBw: inspection.accidentalColorPages > 0,
+          autoScaleNarrowMargin:
+            inspection.marginRiskPages.length > 0 && formInput.bindingType !== "NONE",
+          splitPaperTrays: inspection.hasMixedPaperSizes,
+          rushDecision: data.schedule?.hasConflict
+            ? "HOLD_AND_WA"
+            : "ACCEPT_AND_PREEMPT",
+          overrideReason: "",
+        });
+        showToast(
+          "info",
+          `Audit selesai untuk ${data.order.orderCode}. Menunggu keputusan operator di gerbang HITL.`,
+        );
+      } catch (err) {
+        showToast(
+          "error",
+          err instanceof Error
+            ? err.message
+            : "Audit agen belum berhasil. Data Anda tetap aman, silakan coba lagi.",
+          () => {
+            void executeAudit(inspection, formInput, scenarioId);
+          },
+        );
+      } finally {
+        setIsAuditing(false);
+      }
+    },
+    [navigate, showToast],
+  );
+
+  const handleRunScenario = useCallback(
+    async (scenario: DemoScenarioMeta) => {
+      setLoadingScenarioId(scenario.id);
+      navigate("audit", null);
+      setActiveScenarioId(scenario.id);
+      const nextForm: AuditFormState = {
+        customerName: scenario.customerName,
+        customerPhone: scenario.customerPhone,
+        bindingType: scenario.bindingType,
+        coverColor: scenario.coverColor,
+        isRush: scenario.isRush,
+        deadlineMinutesFromNow: scenario.deadlineMinutesFromNow,
+        customerNote: scenario.customerNote,
+        scenarioId: scenario.id,
+      };
+      setForm(nextForm);
+
+      try {
+        const res = await fetch(scenario.fileUrl);
+        if (!res.ok) {
+          throw new Error(`Sampel PDF ${scenario.fileName} gagal dimuat. Periksa server lalu coba lagi.`);
+        }
+        const buf = await res.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        const inspection = await inspectBytes(bytes, scenario.fileName, bytes.byteLength);
+        await executeAudit(inspection, nextForm, scenario.id);
+      } catch (err) {
+        showToast(
+          "error",
+          err instanceof Error
+            ? err.message
+            : "Skenario demo gagal diproses. Data Anda tetap aman.",
+          () => {
+            void handleRunScenario(scenario);
+          },
+        );
+      } finally {
+        setLoadingScenarioId(null);
+      }
+    },
+    [inspectBytes, executeAudit, navigate, showToast],
+  );
+
+  const handleUploadPdf = useCallback(
+    async (file: File) => {
+      const shouldResetForm = activeOrderId !== null || activeScenarioId !== null;
+      setActiveScenarioId(null);
+      navigate("audit", null);
+      if (shouldResetForm) {
+        setForm(BLANK_UPLOAD_FORM);
+      }
+      setDecisions(DEFAULT_DECISIONS);
+      try {
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        const inspection = await inspectBytes(bytes, file.name, file.size);
+        showToast(
+          "success",
+          `PDF ${file.name} berhasil dipindai (${inspection.pageCount} hal). Klik "Jalankan audit agen".`,
+        );
+      } catch (err) {
+        showToast(
+          "error",
+          err instanceof Error
+            ? `${err.message} Pastikan file PDF tidak rusak atau terkunci sandi.`
+            : "File PDF gagal dibaca. Pastikan file tidak rusak atau terkunci sandi.",
+        );
+      }
+    },
+    [activeOrderId, activeScenarioId, inspectBytes, navigate, showToast],
+  );
+
+  const handleRunAudit = useCallback(async () => {
+    if (!activeInspection) return;
+    await executeAudit(activeInspection, form, activeScenarioId ?? undefined);
+  }, [activeInspection, executeAudit, form, activeScenarioId]);
+
+  const handleNewOrder = useCallback(() => {
+    setActiveScenarioId(null);
+    setActiveInspection(null);
+    setActivePdfBytes(null);
+    setForm(BLANK_UPLOAD_FORM);
+    setDecisions(DEFAULT_DECISIONS);
+    navigate("audit", null);
+    showToast("info", "Form siap untuk order baru. Data order sebelumnya tetap tersimpan.");
+  }, [navigate, showToast]);
+
+  const handleApprove = useCallback(async () => {
+    if (!activeOrder) return;
+    setIsCommitting(true);
+    try {
+      const sanitizedDecisions = sanitizeDecisionsForOrder(
+        decisions,
+        activeOrder,
+        activeInspection,
+      );
+      // Use per-order version snapshot (never global dashboard.queueVersion)
+      const expectedVersion =
+        orderQueueVersions[activeOrder.id] ??
+        activeOrder.auditQueueVersion ??
+        undefined;
+      const bodyPayload: {
+        decisions: HitlDecisions;
+        expectedQueueVersion?: string;
+      } = { decisions: sanitizedDecisions };
+      if (typeof expectedVersion === "string" && expectedVersion.length > 0) {
+        bodyPayload.expectedQueueVersion = expectedVersion;
+      }
+
+      const res = await fetch(`/api/orders/${activeOrder.id}/approve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bodyPayload),
+      });
+      const data = (await res.json()) as Partial<QueueConflictPayload> & {
+        order?: OrderWithDetails;
+        waNotification?: WaNotificationRecord;
+        state?: DashboardState;
+        error?: string;
+      };
+      if (res.status === 409 && data.code === "QUEUE_VERSION_CONFLICT" && data.refreshed) {
+        const prevMeta = orderMetas[activeOrder.id];
+        const prevSchedule = prevMeta?.schedule ?? extractScheduleFromOrder(activeOrder);
+        const isRushAccept =
+          activeOrder.isRush &&
+          sanitizedDecisions.rushDecision === "ACCEPT_AND_PREEMPT";
+        const previousFinishAt =
+          (isRushAccept
+            ? prevSchedule?.estimatedFinishRush
+            : prevSchedule?.estimatedFinishRegular) ??
+          prevSchedule?.estimatedFinishRegular ??
+          undefined;
+        const newFinishAt =
+          (isRushAccept
+            ? data.refreshed.schedule.estimatedFinishRush
+            : data.refreshed.schedule.estimatedFinishRegular) ??
+          data.refreshed.schedule.estimatedFinishRegular;
+
+        const nextVersion =
+          data.currentQueueVersion ?? data.refreshed.state.queueVersion ?? null;
+        setDashboard(data.refreshed.state);
+        if (nextVersion) {
+          setOrderQueueVersions((prev) => ({ ...prev, [activeOrder.id]: nextVersion }));
+        }
+        setOrderMetas((prev) => ({
+          ...prev,
+          [activeOrder.id]: {
+            ...prev[activeOrder.id],
+            stockChecks: data.refreshed?.stockChecks,
+            schedule: data.refreshed?.schedule,
+            refreshedRisks: data.refreshed?.risks,
+            previousFinishAt,
+          },
+        }));
+
+        const etaShiftNote =
+          previousFinishAt &&
+          newFinishAt &&
+          formatTimeWib(previousFinishAt) !== formatTimeWib(newFinishAt)
+            ? ` Estimasi selesai diperbarui: ${formatTimeWib(previousFinishAt)} WIB → ${formatTimeWib(newFinishAt)} WIB.`
+            : newFinishAt
+              ? ` Estimasi selesai terbaru: ${formatTimeWib(newFinishAt)} WIB.`
+              : "";
+        const msg = `${
+          data.error ||
+          "Antrean mesin atau stok bahan telah berubah sejak audit dijalankan."
+        }${etaShiftNote} Tinjau ulang lalu klik Setujui lagi.`;
+        setOrderConflictMessages((prev) => ({ ...prev, [activeOrder.id]: msg }));
+        showToast("error", msg);
+        return;
+      }
+      if (!res.ok || !data.order || !data.state) {
+        throw new Error(humanizeRequestError("Persetujuan order", data.error));
+      }
+      setDashboard(data.state);
+      const committedId = data.order.id;
+      setOrderQueueVersions((prev) => {
+        const next = { ...prev };
+        delete next[committedId];
+        return next;
+      });
+      setOrderConflictMessages((prev) => {
+        const next = { ...prev };
+        delete next[committedId];
+        return next;
+      });
+      navigate("audit", data.order.id, true);
+      if (data.order.status === "HELD") {
+        showToast("info", `Order ${data.order.orderCode} ditahan & pesan WA simulasi tercatat.`);
+      } else {
+        showToast(
+          "success",
+          `Order ${data.order.orderCode} disetujui. Tiket kerja PDF siap diunduh & stok terpotong.`,
+        );
+      }
+      if (data.waNotification) setWaPreview(data.waNotification);
+    } catch (err) {
+      showToast(
+        "error",
+        err instanceof Error
+          ? err.message
+          : "Persetujuan order gagal diproses. Data Anda tetap aman.",
+        () => {
+          void handleApprove();
+        },
+      );
+    } finally {
+      setIsCommitting(false);
+    }
+  }, [activeInspection, activeOrder, decisions, navigate, orderMetas, orderQueueVersions, showToast]);
+
+  const handleHold = useCallback(async () => {
+    if (!activeOrder) return;
+    setIsCommitting(true);
+    try {
+      const sanitizedDecisions = sanitizeDecisionsForOrder(
+        decisions,
+        activeOrder,
+        activeInspection,
+      );
+      const res = await fetch(`/api/orders/${activeOrder.id}/hold`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          reason:
+            sanitizedDecisions.overrideReason ||
+            "Operator menahan order untuk konfirmasi mahasiswa via WA.",
+          decisions: sanitizedDecisions,
+        }),
+      });
+      const data = (await res.json()) as {
+        order: OrderWithDetails;
+        waNotification?: WaNotificationRecord;
+        state: DashboardState;
+        error?: string;
+      };
+      if (!res.ok) throw new Error(humanizeRequestError("Penahanan order", data.error));
+      setDashboard(data.state);
+      const heldId = data.order.id;
+      setOrderQueueVersions((prev) => {
+        const next = { ...prev };
+        delete next[heldId];
+        return next;
+      });
+      setOrderConflictMessages((prev) => {
+        const next = { ...prev };
+        delete next[heldId];
+        return next;
+      });
+      navigate("audit", data.order.id, true);
+      showToast("info", `Order ${data.order.orderCode} ditahan. Stok dan antrean tidak diubah.`);
+      if (data.waNotification) setWaPreview(data.waNotification);
+    } catch (err) {
+      showToast(
+        "error",
+        err instanceof Error
+          ? err.message
+          : "Penahanan order gagal diproses. Data Anda tetap aman.",
+        () => {
+          void handleHold();
+        },
+      );
+    } finally {
+      setIsCommitting(false);
+    }
+  }, [activeInspection, activeOrder, decisions, navigate, showToast]);
+
+  const handleConfirmResetDemo = useCallback(async () => {
+    setIsResetting(true);
+    try {
+      const res = await fetch("/api/demo/reset", { method: "POST" });
+      if (!res.ok) throw new Error("Gagal mereset data demo.");
+      const fresh = (await res.json()) as DashboardState;
+      setDashboard(fresh);
+      setActiveInspection(null);
+      setActivePdfBytes(null);
+      setOrderMetas({});
+      setOrderQueueVersions({});
+      setOrderConflictMessages({});
+      setActiveScenarioId(null);
+      setWaPreview(null);
+      setPreviewPage(null);
+      setForm(DEFAULT_FORM);
+      setDecisions(DEFAULT_DECISIONS);
+      setConfirmResetOpen(false);
+      navigate("audit", null);
+      showToast("success", "Data demo berhasil dikembalikan ke kondisi awal.");
+    } catch (err) {
+      showToast(
+        "error",
+        err instanceof Error
+          ? `${err.message} Data saat ini tetap aman, silakan coba lagi.`
+          : "Gagal mereset data demo. Data saat ini tetap aman.",
+        () => {
+          void handleConfirmResetDemo();
+        },
+      );
+    } finally {
+      setIsResetting(false);
+    }
+  }, [navigate, showToast]);
+
+  const handleRestock = useCallback(
+    async (item: InventoryItemRecord, deltaQty: number) => {
+      const prevDashboard = dashboard;
+      setDashboard((curr) => {
+        if (!curr) return curr;
+        return {
+          ...curr,
+          inventory: curr.inventory.map((row) =>
+            row.sku === item.sku
+              ? { ...row, stockQty: row.stockQty + deltaQty }
+              : row,
+          ),
+        };
+      });
+
+      try {
+        const res = await fetch("/api/inventory", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sku: item.sku, deltaQty }),
+        });
+        const data = (await res.json()) as { state: DashboardState; error?: string };
+        if (!res.ok) throw new Error(humanizeRequestError("Penambahan stok", data.error));
+        setDashboard(data.state);
+        showToast(
+          "success",
+          `Stok ${item.name} ditambah +${deltaQty} ${item.unit}.`,
+        );
+      } catch (err) {
+        if (prevDashboard) setDashboard(prevDashboard);
+        showToast(
+          "error",
+          err instanceof Error
+            ? err.message
+            : `Stok ${item.name} gagal diperbarui. Data dikembalikan.`,
+          () => {
+            void handleRestock(item, deltaQty);
+          },
+        );
+      }
+    },
+    [dashboard, showToast],
+  );
+
+  const handleUpdatePrice = useCallback(
+    async (rule: PricingRuleRecord, unitPrice: number) => {
+      try {
+        const res = await fetch("/api/pricing", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ruleKey: rule.ruleKey, unitPrice }),
+        });
+        const data = (await res.json()) as { state: DashboardState; error?: string };
+        if (!res.ok) throw new Error(humanizeRequestError("Pembaruan tarif", data.error));
+        setDashboard(data.state);
+        showToast("success", `Tarif ${rule.label} diperbarui.`);
+      } catch (err) {
+        showToast(
+          "error",
+          err instanceof Error
+            ? err.message
+            : `Tarif ${rule.label} gagal diperbarui. Data tetap aman.`,
+          () => {
+            void handleUpdatePrice(rule, unitPrice);
+          },
+        );
+      }
+    },
+    [showToast],
+  );
+
+  const handleSelectOrder = useCallback(
+    (orderId: string) => {
+      const target = dashboard?.orders.find((o) => o.id === orderId);
+      if (target?.hitlDecisions) {
+        setDecisions(target.hitlDecisions);
+      }
+      navigate("audit", orderId);
+    },
+    [dashboard?.orders, navigate],
+  );
+
+  const handleTabChange = useCallback(
+    (tab: ActiveTab) => {
+      navigate(tab, tab === "audit" ? activeOrderId : null);
+    },
+    [activeOrderId, navigate],
+  );
+
+  // Global keyboard shortcuts: 1/2/3 tabs, Ctrl/Cmd+Enter run audit
+  const isDialogOpenRef = useRef(false);
+  isDialogOpenRef.current = Boolean(waPreview || previewPage || confirmResetOpen);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (isDialogOpenRef.current) return;
+
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName ?? "";
+      const isEditable =
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        Boolean(target?.isContentEditable);
+
+      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+        if (
+          activeTab === "audit" &&
+          activeInspection &&
+          !isInspecting &&
+          !isAuditing &&
+          !loadingScenarioId
+        ) {
+          event.preventDefault();
+          void handleRunAudit();
+        }
+        return;
+      }
+
+      if (isEditable || event.ctrlKey || event.metaKey || event.altKey) return;
+
+      if (event.key === "1") {
+        event.preventDefault();
+        handleTabChange("audit");
+      } else if (event.key === "2") {
+        event.preventDefault();
+        handleTabChange("queue");
+      } else if (event.key === "3") {
+        event.preventDefault();
+        handleTabChange("inventory");
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    activeInspection,
+    activeTab,
+    handleRunAudit,
+    handleTabChange,
+    isAuditing,
+    isInspecting,
+    loadingScenarioId,
+  ]);
+
+  const activeJobCount =
+    dashboard?.machineJobs.filter((j) => j.status !== "CANCELLED").length ?? 0;
+
+  const politeToast = toast && toast.kind !== "error" ? toast : null;
+  const errorToast = toast && toast.kind === "error" ? toast : null;
+
+  return (
+    <div className="min-h-screen bg-[var(--color-background)] text-[var(--color-foreground)]">
+      <Topbar
+        activeTab={activeTab}
+        onTabChange={handleTabChange}
+        activeJobCount={activeJobCount}
+        engineMode={dashboard?.engineMode ?? "deterministic"}
+        isResetting={isResetting}
+        onResetDemo={() => setConfirmResetOpen(true)}
+      />
+
+      {/* Permanently mounted live regions so screen readers announce updates reliably */}
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="mx-auto max-w-[1440px] px-3 sm:px-5"
+      >
+        {politeToast && (
+          <div
+            className={`mt-3 flex items-start justify-between gap-3 rounded-[var(--radius-md)] border px-3.5 py-2.5 text-xs font-medium ${
+              politeToast.kind === "success"
+                ? "border-[var(--color-success-border)] bg-[var(--color-success-soft)] text-[var(--color-success-ink-strong)]"
+                : "border-[var(--color-info-border)] bg-[var(--color-info-soft)] text-[var(--color-info-ink)]"
+            }`}
+          >
+            <div className="flex items-start gap-2">
+              {politeToast.kind === "success" ? (
+                <CheckCircle2 aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <Info aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>{politeToast.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              aria-label="Tutup notifikasi"
+              className="grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[var(--radius-sm)] p-0.5 hover:bg-black/5 sm:min-h-0 sm:min-w-0"
+            >
+              <X aria-hidden="true" className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div
+        role="alert"
+        aria-live="assertive"
+        aria-atomic="true"
+        className="mx-auto max-w-[1440px] px-3 sm:px-5"
+      >
+        {errorToast && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-destructive-border)] bg-[var(--color-destructive-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--color-destructive-ink-strong)]">
+            <div className="flex items-start gap-2">
+              <AlertTriangle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{errorToast.text}</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {errorToast.retry && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const retryFn = errorToast.retry;
+                    setToast(null);
+                    retryFn?.();
+                  }}
+                  className="min-h-[44px] rounded-[var(--radius-sm)] border border-[var(--color-destructive-border)] bg-white px-2.5 py-1 text-[11px] font-semibold text-[var(--color-destructive-ink)] hover:bg-[var(--color-destructive-surface-subtle)] sm:min-h-[28px]"
+                >
+                  Coba lagi
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setToast(null)}
+                aria-label="Tutup pesan galat"
+                className="grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[var(--radius-sm)] p-0.5 hover:bg-black/5 sm:min-h-0 sm:min-w-0"
+              >
+                <X aria-hidden="true" className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <main>
+        {loadingInitial && !dashboard ? (
+          <WorkspaceSkeleton />
+        ) : loadError && !dashboard ? (
+          <div className="mx-auto max-w-[1440px] p-5">
+            <div className="space-y-2 rounded-[var(--radius-lg)] border border-[var(--color-destructive-border)] bg-[var(--color-destructive-soft)] p-5 text-sm text-[var(--color-destructive-ink-strong)]">
+              <h1 className="font-bold">{loadError}</h1>
+              <button
+                type="button"
+                onClick={fetchState}
+                className="min-h-[44px] rounded-[var(--radius-md)] border border-[var(--color-destructive-border)] bg-white px-3 py-1.5 text-xs font-semibold text-[var(--color-destructive-ink)] sm:min-h-[34px]"
+              >
+                Coba muat ulang
+              </button>
+            </div>
+          </div>
+        ) : dashboard ? (
+          <>
+            {activeTab === "audit" && (
+              <AuditWorkspace
+                activeOrder={activeOrder}
+                activeInspection={activeInspection}
+                activeMeta={activeMeta}
+                pricingRules={dashboard.pricingRules}
+                engineMode={dashboard.engineMode}
+                form={form}
+                onFormChange={setForm}
+                decisions={decisions}
+                onDecisionsChange={setDecisions}
+                isInspecting={isInspecting}
+                inspectProgress={inspectProgress}
+                isAuditing={isAuditing}
+                isCommitting={isCommitting}
+                activeScenarioId={activeScenarioId}
+                loadingScenarioId={loadingScenarioId}
+                queueConflictMessage={queueConflictMessage}
+                onRunScenario={handleRunScenario}
+                onUploadPdf={handleUploadPdf}
+                onRunAudit={handleRunAudit}
+                onNewOrder={handleNewOrder}
+                onApprove={handleApprove}
+                onHold={handleHold}
+                onOpenPagePreview={setPreviewPage}
+                onOpenWa={setWaPreview}
+                onJumpToQueue={() => handleTabChange("queue")}
+              />
+            )}
+
+            {activeTab === "queue" && (
+              <QueueBoard
+                machineJobs={dashboard.machineJobs}
+                orders={dashboard.orders}
+                serverTime={dashboard.serverTime}
+                onSelectOrder={handleSelectOrder}
+                onOpenAudit={() => handleTabChange("audit")}
+              />
+            )}
+
+            {activeTab === "inventory" && (
+              <InventoryAndLogs
+                inventory={dashboard.inventory}
+                pricingRules={dashboard.pricingRules}
+                orders={dashboard.orders}
+                waNotifications={dashboard.waNotifications}
+                onRestock={handleRestock}
+                onUpdatePrice={handleUpdatePrice}
+                onOpenWa={setWaPreview}
+                onSelectOrder={handleSelectOrder}
+                onOpenAudit={() => handleTabChange("audit")}
+              />
+            )}
+          </>
+        ) : null}
+      </main>
+
+      <footer className="mt-6 border-t border-[var(--color-border)] bg-[var(--color-card)]">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 px-3 py-3 text-xs text-[var(--color-muted-foreground)] sm:px-5">
+          <span>
+            <strong className="font-semibold text-[var(--color-primary)]">CetakTepat</strong> Preflight · Inspeksi PDF lokal
+          </span>
+          <span>Data skenario demo bersifat sintetis</span>
+        </div>
+      </footer>
+
+      <WaDrawer notification={waPreview} onClose={() => setWaPreview(null)} />
+
+      <PagePreviewModal
+        page={previewPage}
+        pdfBytes={
+          activeOrder &&
+          activeInspection &&
+          (activeOrder.fileName !== activeInspection.fileName ||
+            activeOrder.pageCount !== activeInspection.pageCount)
+            ? null
+            : activePdfBytes
+        }
+        fileName={
+          activeOrder ? activeOrder.fileName : (activeInspection?.fileName ?? "dokumen.pdf")
+        }
+        bindingEnabled={(activeOrder ? activeOrder.bindingType : form.bindingType) !== "NONE"}
+        onClose={() => setPreviewPage(null)}
+      />
+
+      <ConfirmDialog
+        isOpen={confirmResetOpen}
+        title="Reset semua data demo?"
+        description="Seluruh order, antrean 3 mesin, stok bahan, tarif cetak, dan log simulasi WhatsApp akan dikembalikan ke data awal demo. Tindakan ini tidak dapat dibatalkan."
+        confirmLabel="Reset Data Demo"
+        cancelLabel="Batal"
+        isBusy={isResetting}
+        onConfirm={() => {
+          void handleConfirmResetDemo();
+        }}
+        onClose={() => setConfirmResetOpen(false)}
+      />
+    </div>
+  );
+}

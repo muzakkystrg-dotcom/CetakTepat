@@ -1,0 +1,468 @@
+import { z } from "zod";
+import {
+  COLOR_RATIO_THRESHOLDS,
+  MARGIN_THRESHOLD_MM,
+  MAX_UPLOAD_BYTES,
+  MAX_UPLOAD_PAGES,
+  PAPER_DIMENSIONS_MM,
+} from "../constants";
+import type {
+  ColorType,
+  PageInspection,
+  PaperSize,
+  PdfInspectionResult,
+} from "../types";
+
+const PT_PER_MM = 72 / 25.4;
+// Exceeds dark-navy/slate ink anti-aliasing (e.g. rgb(15,23,41) diff=26) while catching blue links.
+const COLOR_CHANNEL_DIFF_THRESHOLD = 30;
+const PAPER_SIZE_ORDER: Record<PaperSize, number> = {
+  A4: 0,
+  F4: 1,
+  LETTER: 2,
+  OTHER: 3,
+};
+
+const PAPER_SIZE_SCHEMA = z.enum(["A4", "F4", "LETTER", "OTHER"]);
+const COLOR_TYPE_SCHEMA = z.enum(["BW", "ACCIDENTAL_COLOR", "FULL_COLOR"]);
+
+const pageInspectionSchema = z.object({
+  pageNumber: z.number().int().min(1),
+  paperSize: PAPER_SIZE_SCHEMA,
+  widthMm: z.number().finite().positive(),
+  heightMm: z.number().finite().positive(),
+  colorType: COLOR_TYPE_SCHEMA,
+  colorRatio: z.number().finite().min(0).max(1),
+  leftMarginMm: z.number().finite().min(0),
+  marginRisk: z.boolean(),
+  thumbnailDataUrl: z.string().optional(),
+});
+
+const pdfInspectionResultSchema = z.object({
+  fileName: z.string().trim().min(1).max(260),
+  fileSizeBytes: z.number().int().min(0).max(MAX_UPLOAD_BYTES),
+  pageCount: z.number().int().min(1).max(MAX_UPLOAD_PAGES),
+  paperSizes: z.array(PAPER_SIZE_SCHEMA).min(1),
+  hasMixedPaperSizes: z.boolean(),
+  bwPages: z.number().int().min(0),
+  accidentalColorPages: z.number().int().min(0),
+  fullColorPages: z.number().int().min(0),
+  marginRiskPages: z.array(z.number().int().min(1)),
+  pages: z.array(pageInspectionSchema).min(1).max(MAX_UPLOAD_PAGES),
+  inspectionMs: z.number().finite().min(0),
+});
+
+function roundTo(value: number, decimals: number): number {
+  const factor = 10 ** decimals;
+  return Math.round(value * factor) / factor;
+}
+
+export function ptToMm(pt: number): number {
+  return pt / PT_PER_MM;
+}
+
+export function classifyPaperSize(widthMm: number, heightMm: number): PaperSize {
+  const [shortSide, longSide] =
+    widthMm <= heightMm ? [widthMm, heightMm] : [heightMm, widthMm];
+  const tol = PAPER_DIMENSIONS_MM.TOLERANCE_MM;
+
+  const matches = (w: number, h: number) =>
+    Math.abs(shortSide - w) <= tol && Math.abs(longSide - h) <= tol;
+
+  if (matches(PAPER_DIMENSIONS_MM.A4.width, PAPER_DIMENSIONS_MM.A4.height)) {
+    return "A4";
+  }
+  if (
+    matches(PAPER_DIMENSIONS_MM.F4.width, PAPER_DIMENSIONS_MM.F4.height) ||
+    matches(216, 330)
+  ) {
+    return "F4";
+  }
+  if (
+    matches(PAPER_DIMENSIONS_MM.LETTER.width, PAPER_DIMENSIONS_MM.LETTER.height)
+  ) {
+    return "LETTER";
+  }
+  return "OTHER";
+}
+
+export function classifyColorRatio(colorRatio: number): ColorType {
+  if (colorRatio < COLOR_RATIO_THRESHOLDS.ACCIDENTAL_MIN) {
+    return "BW";
+  }
+  if (colorRatio <= COLOR_RATIO_THRESHOLDS.FULL_COLOR_MIN) {
+    return "ACCIDENTAL_COLOR";
+  }
+  return "FULL_COLOR";
+}
+
+export function computeColorRatioFromRgba(
+  data: Uint8ClampedArray | Uint8Array,
+  pixelCount: number,
+): number {
+  const limit = Math.min(pixelCount, Math.floor(data.length / 4));
+  if (limit <= 0) {
+    return 0;
+  }
+
+  let coloredPixels = 0;
+  let validPixels = 0;
+
+  for (let i = 0; i < limit; i++) {
+    const offset = i * 4;
+    const a = data[offset + 3];
+    if (a < 16) {
+      continue;
+    }
+
+    const r = data[offset];
+    const g = data[offset + 1];
+    const b = data[offset + 2];
+
+    const max = r >= g && r >= b ? r : g >= b ? g : b;
+    const min = r <= g && r <= b ? r : g <= b ? g : b;
+
+    validPixels++;
+    if (max - min > COLOR_CHANNEL_DIFF_THRESHOLD) {
+      coloredPixels++;
+    }
+  }
+
+  if (validPixels === 0) {
+    return 0;
+  }
+  return coloredPixels / validPixels;
+}
+
+export function computeMinLeftMarginMm(
+  items: Array<{ str: string; transform: number[] }>,
+  fallbackWidthMm: number = PAPER_DIMENSIONS_MM.A4.width,
+): number {
+  let minXPt = Number.POSITIVE_INFINITY;
+
+  for (const item of items) {
+    if (!item.str || item.str.trim().length === 0) {
+      continue;
+    }
+    const x = item.transform?.[4];
+    if (typeof x !== "number" || !Number.isFinite(x)) {
+      continue;
+    }
+    const clampedX = Math.max(0, x);
+    if (clampedX < minXPt) {
+      minXPt = clampedX;
+    }
+  }
+
+  if (!Number.isFinite(minXPt)) {
+    return roundTo(fallbackWidthMm, 2);
+  }
+  return roundTo(ptToMm(minXPt), 2);
+}
+
+export function compressPageRanges(pages: number[]): string {
+  const sorted = Array.from(
+    new Set(pages.filter((p) => Number.isInteger(p) && p > 0)),
+  ).sort((a, b) => a - b);
+
+  if (sorted.length === 0) {
+    return "-";
+  }
+
+  const ranges: string[] = [];
+  let start = sorted[0];
+  let end = sorted[0];
+
+  for (let i = 1; i < sorted.length; i++) {
+    const current = sorted[i];
+    if (current === end + 1) {
+      end = current;
+    } else {
+      ranges.push(start === end ? `${start}` : `${start}-${end}`);
+      start = current;
+      end = current;
+    }
+  }
+  ranges.push(start === end ? `${start}` : `${start}-${end}`);
+
+  return ranges.join(", ");
+}
+
+export function validatePdfInspectionResult(
+  data: unknown,
+): PdfInspectionResult {
+  return pdfInspectionResultSchema.parse(data);
+}
+
+async function loadPdfJs() {
+  const pdfjsLib = await import("pdfjs-dist");
+  if (typeof window !== "undefined") {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+  }
+  return pdfjsLib;
+}
+
+async function toBytesCopy(
+  input: File | ArrayBuffer | Uint8Array,
+): Promise<{ bytes: Uint8Array; size: number }> {
+  if (input instanceof Uint8Array) {
+    // Copy so pdf.js worker transfer cannot detach the caller's buffer.
+    return { bytes: input.slice(), size: input.byteLength };
+  }
+  if (input instanceof ArrayBuffer) {
+    return { bytes: new Uint8Array(input.slice(0)), size: input.byteLength };
+  }
+  const buffer = await input.arrayBuffer();
+  return { bytes: new Uint8Array(buffer), size: input.size || buffer.byteLength };
+}
+
+function getTextItems(
+  items: Array<{ str?: string; transform?: number[] }>,
+): Array<{ str: string; transform: number[] }> {
+  const out: Array<{ str: string; transform: number[] }> = [];
+  for (const item of items) {
+    if (typeof item.str === "string" && Array.isArray(item.transform)) {
+      out.push({ str: item.str, transform: item.transform });
+    }
+  }
+  return out;
+}
+
+function createCanvasElement(width: number, height: number): HTMLCanvasElement {
+  if (typeof document === "undefined") {
+    throw new Error("Inspeksi PDF berbasis canvas hanya tersedia di browser.");
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  return canvas;
+}
+
+export async function inspectPdfInBrowser(
+  input: File | ArrayBuffer | Uint8Array,
+  fileName: string,
+  options: {
+    fileSizeBytes?: number;
+    renderThumbnails?: boolean;
+    onProgress?: (done: number, total: number) => void;
+  } = {},
+): Promise<PdfInspectionResult> {
+  const startedAt = performance.now();
+  const { bytes, size } = await toBytesCopy(input);
+  const fileSizeBytes = options.fileSizeBytes ?? size;
+
+  if (fileSizeBytes > MAX_UPLOAD_BYTES) {
+    throw new Error(
+      `Ukuran file terlalu besar (${roundTo(fileSizeBytes / (1024 * 1024), 1)} MB). Maksimal 25 MB.`,
+    );
+  }
+  if (bytes.byteLength === 0) {
+    throw new Error("File PDF kosong atau gagal dibaca.");
+  }
+
+  const pdfjsLib = await loadPdfJs();
+  let pdfDoc;
+  try {
+    pdfDoc = await pdfjsLib.getDocument({ data: bytes }).promise;
+  } catch {
+    throw new Error(
+      "File tidak dapat dibuka sebagai PDF yang valid. Pastikan file tidak rusak atau terkunci kata sandi.",
+    );
+  }
+
+  try {
+    const pageCount = pdfDoc.numPages;
+    if (pageCount < 1) {
+      throw new Error("Dokumen PDF tidak memiliki halaman.");
+    }
+    if (pageCount > MAX_UPLOAD_PAGES) {
+      throw new Error(
+        `Jumlah halaman (${pageCount}) melebihi batas maksimal ${MAX_UPLOAD_PAGES} halaman.`,
+      );
+    }
+
+    const renderThumbnails = options.renderThumbnails !== false;
+    const renderScale = 0.45;
+    const canvas = createCanvasElement(1, 1);
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) {
+      throw new Error("Browser gagal membuat konteks canvas 2D untuk inspeksi PDF.");
+    }
+
+    const pages: PageInspection[] = [];
+    let bwPages = 0;
+    let accidentalColorPages = 0;
+    let fullColorPages = 0;
+    const marginRiskPages: number[] = [];
+    const paperSizeSet = new Set<PaperSize>();
+    let capturedSafeBwThumb = false;
+
+    for (let pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
+      const page = await pdfDoc.getPage(pageNumber);
+      const viewport1 = page.getViewport({ scale: 1 });
+      const widthMm = roundTo(ptToMm(viewport1.width), 2);
+      const heightMm = roundTo(ptToMm(viewport1.height), 2);
+      const paperSize = classifyPaperSize(widthMm, heightMm);
+      paperSizeSet.add(paperSize);
+
+      const renderViewport = page.getViewport({ scale: renderScale });
+      const targetWidth = Math.max(1, Math.ceil(renderViewport.width));
+      const targetHeight = Math.max(1, Math.ceil(renderViewport.height));
+      if (canvas.width !== targetWidth || canvas.height !== targetHeight) {
+        canvas.width = targetWidth;
+        canvas.height = targetHeight;
+      }
+
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillRect(0, 0, targetWidth, targetHeight);
+      await page.render({ canvas, canvasContext: ctx, viewport: renderViewport }).promise;
+
+      const imageData = ctx.getImageData(0, 0, targetWidth, targetHeight);
+      const colorRatio = roundTo(
+        computeColorRatioFromRgba(imageData.data, targetWidth * targetHeight),
+        5,
+      );
+      const colorType = classifyColorRatio(colorRatio);
+
+      if (colorType === "BW") bwPages++;
+      else if (colorType === "ACCIDENTAL_COLOR") accidentalColorPages++;
+      else fullColorPages++;
+
+      const textContent = await page.getTextContent();
+      const leftMarginMm = computeMinLeftMarginMm(
+        getTextItems(textContent.items as Array<{ str?: string; transform?: number[] }>),
+        widthMm,
+      );
+      const marginRisk = leftMarginMm < MARGIN_THRESHOLD_MM;
+      if (marginRisk) {
+        marginRiskPages.push(pageNumber);
+      }
+
+      const isFlagged = colorType !== "BW" || marginRisk || paperSize !== "A4";
+      const shouldCaptureThumb =
+        renderThumbnails &&
+        (pageCount <= 25 ||
+          isFlagged ||
+          pageNumber <= 3 ||
+          pageNumber === pageCount ||
+          (!capturedSafeBwThumb && !isFlagged));
+
+      let thumbnailDataUrl: string | undefined;
+      if (shouldCaptureThumb) {
+        thumbnailDataUrl = canvas.toDataURL("image/jpeg", 0.72);
+        if (!isFlagged && pageNumber > 3 && pageNumber < pageCount) {
+          capturedSafeBwThumb = true;
+        }
+      }
+
+      pages.push({
+        pageNumber,
+        paperSize,
+        widthMm,
+        heightMm,
+        colorType,
+        colorRatio,
+        leftMarginMm,
+        marginRisk,
+        ...(thumbnailDataUrl ? { thumbnailDataUrl } : {}),
+      });
+
+      page.cleanup();
+      options.onProgress?.(pageNumber, pageCount);
+    }
+
+    canvas.width = 0;
+    canvas.height = 0;
+
+    const paperSizes = Array.from(paperSizeSet).sort(
+      (a, b) => PAPER_SIZE_ORDER[a] - PAPER_SIZE_ORDER[b],
+    );
+
+    return {
+      fileName,
+      fileSizeBytes,
+      pageCount,
+      paperSizes,
+      hasMixedPaperSizes: paperSizes.length > 1,
+      bwPages,
+      accidentalColorPages,
+      fullColorPages,
+      marginRiskPages,
+      pages,
+      inspectionMs: Math.max(1, Math.round(performance.now() - startedAt)),
+    };
+  } finally {
+    await pdfDoc.destroy();
+  }
+}
+
+export async function renderPagePreviewDataUrl(
+  source: ArrayBuffer | Uint8Array,
+  pageNumber: number,
+  options: {
+    scale?: number;
+    drawMarginLine?: boolean;
+    marginThresholdMm?: number;
+  } = {},
+): Promise<string> {
+  const { bytes } = await toBytesCopy(source);
+  const scale = options.scale ?? 1.1;
+  const marginThresholdMm = options.marginThresholdMm ?? MARGIN_THRESHOLD_MM;
+
+  const pdfjsLib = await loadPdfJs();
+  const pdfDoc = await pdfjsLib.getDocument({ data: bytes }).promise;
+
+  try {
+    if (pageNumber < 1 || pageNumber > pdfDoc.numPages) {
+      throw new Error(
+        `Nomor halaman ${pageNumber} di luar rentang dokumen (1-${pdfDoc.numPages}).`,
+      );
+    }
+
+    const page = await pdfDoc.getPage(pageNumber);
+    const viewport = page.getViewport({ scale });
+    const width = Math.max(1, Math.ceil(viewport.width));
+    const height = Math.max(1, Math.ceil(viewport.height));
+    const canvas = createCanvasElement(width, height);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      throw new Error("Browser gagal membuat konteks canvas 2D untuk pratinjau halaman.");
+    }
+
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, width, height);
+    await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+
+    if (options.drawMarginLine) {
+      const lineX = marginThresholdMm * PT_PER_MM * scale;
+      ctx.save();
+      ctx.strokeStyle = "#DC2626";
+      ctx.lineWidth = Math.max(1.5, scale * 1.4);
+      ctx.setLineDash([Math.max(5, scale * 5), Math.max(4, scale * 3)]);
+      ctx.beginPath();
+      ctx.moveTo(lineX, 0);
+      ctx.lineTo(lineX, height);
+      ctx.stroke();
+
+      ctx.setLineDash([]);
+      const badgeText = `${marginThresholdMm} mm`;
+      ctx.font = `600 ${Math.max(10, Math.round(scale * 10))}px monospace`;
+      const textWidth = ctx.measureText(badgeText).width;
+      const badgeX = Math.min(width - textWidth - 10, lineX + 4);
+      const badgeY = 8;
+      ctx.fillStyle = "#DC2626";
+      ctx.fillRect(badgeX, badgeY, textWidth + 8, Math.max(16, Math.round(scale * 14)));
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillText(badgeText, badgeX + 4, badgeY + Math.max(12, Math.round(scale * 10.5)));
+      ctx.restore();
+    }
+
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+    page.cleanup();
+    canvas.width = 0;
+    canvas.height = 0;
+    return dataUrl;
+  } finally {
+    await pdfDoc.destroy();
+  }
+}

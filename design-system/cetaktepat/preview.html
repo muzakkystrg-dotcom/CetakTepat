@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>CetakTepat — Swiss Print Preflight Preview</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Fira+Sans:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="./tokens.css">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html { font-size: 15px; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: var(--font-sans);
+      background: var(--color-background);
+      color: var(--color-foreground);
+      line-height: 1.45;
+    }
+    .mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+    .topbar {
+      height: 56px;
+      background: var(--color-card);
+      border-bottom: 1px solid var(--color-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 var(--space-2xl);
+      gap: var(--space-xl);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: var(--space-md);
+      font-weight: 700;
+      font-size: 1.05rem;
+      color: var(--color-primary);
+    }
+    .brand-mark {
+      width: 26px;
+      height: 26px;
+      border-radius: var(--radius-sm);
+      background: var(--color-primary);
+      color: var(--color-on-primary);
+      display: grid;
+      place-items: center;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 600;
+    }
+    .nav {
+      display: flex;
+      gap: var(--space-sm);
+    }
+    .nav-btn {
+      font: inherit;
+      font-weight: 500;
+      font-size: 0.9rem;
+      padding: 6px 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--color-muted-foreground);
+      cursor: pointer;
+    }
+    .nav-btn.active {
+      background: var(--color-muted);
+      color: var(--color-primary);
+      font-weight: 600;
+      border-color: var(--color-border);
+    }
+    main {
+      width: min(1240px, calc(100% - 2rem));
+      margin: var(--space-2xl) auto 3rem;
+      display: grid;
+      gap: var(--space-2xl);
+    }
+    .section-card {
+      background: var(--color-card);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-lg);
+      padding: var(--space-2xl);
+    }
+    h2 {
+      margin: 0 0 var(--space-md);
+      font-size: 1.15rem;
+      font-weight: 700;
+      color: var(--color-foreground);
+    }
+    .sub {
+      margin: 0 0 var(--space-xl);
+      color: var(--color-muted-foreground);
+      font-size: 0.9rem;
+    }
+    .swatches {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+      gap: var(--space-lg);
+      list-style: none;
+      padding: 0;
+      margin: 0;
+    }
+    .swatch {
+      display: flex;
+      align-items: center;
+      gap: var(--space-lg);
+      padding: var(--space-md);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      background: var(--color-background);
+    }
+    .chip {
+      width: 38px;
+      height: 38px;
+      border-radius: var(--radius-sm);
+      border: 1px solid rgba(15, 23, 42, 0.14);
+      flex-shrink: 0;
+    }
+    .swatch-name { font-weight: 600; font-size: 0.88rem; }
+    .swatch-hex { font-size: 0.8rem; color: var(--color-muted-foreground); }
+
+    /* Live Preflight Mockup */
+    .workspace-grid {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      gap: var(--space-xl);
+      align-items: start;
+    }
+    @media (max-width: 900px) {
+      .workspace-grid { grid-template-columns: 1fr; }
+    }
+    .hitl-card {
+      border: 1.5px solid var(--color-accent);
+      border-radius: var(--radius-lg);
+      background: var(--color-card);
+      box-shadow: var(--shadow-hitl);
+      overflow: hidden;
+    }
+    .hitl-head {
+      background: var(--color-accent-soft);
+      border-bottom: 1px solid #FDE68A;
+      padding: var(--space-lg) var(--space-xl);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: var(--space-md);
+    }
+    .hitl-title {
+      font-weight: 700;
+      color: #78350F;
+      font-size: 0.95rem;
+    }
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: var(--radius-sm);
+      font-size: 0.78rem;
+      font-weight: 600;
+    }
+    .tag-warn { background: #FDE68A; color: #78350F; }
+    .tag-crit { background: var(--color-destructive-soft); color: #991B1B; }
+    .tag-ok { background: var(--color-success-soft); color: #166534; }
+    .hitl-body {
+      padding: var(--space-xl);
+      display: grid;
+      gap: var(--space-lg);
+    }
+    .page-preview-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: var(--space-lg);
+    }
+    .sheet {
+      background: #FFFFFF;
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-sm);
+      padding: 10px 10px 8px 18px;
+      position: relative;
+      min-height: 112px;
+    }
+    .sheet.margin-danger::before {
+      content: "";
+      position: absolute;
+      left: 16px;
+      top: 0;
+      bottom: 0;
+      border-left: 2px dashed var(--color-destructive);
+    }
+    .sheet-lines {
+      display: grid;
+      gap: 5px;
+      margin-top: 8px;
+    }
+    .line { height: 5px; background: #CBD5E1; border-radius: 2px; }
+    .line.narrow { margin-left: -9px; background: #991B1B; }
+    .line.link-blue { background: #2563EB; width: 70%; }
+    .sheet-meta {
+      margin-top: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.74rem;
+    }
+    .toggle-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: var(--space-md) var(--space-lg);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      background: var(--color-background);
+      font-size: 0.9rem;
+    }
+    .price-strip {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      padding-top: var(--space-md);
+      border-top: 1px solid var(--color-border);
+    }
+    .price-old { text-decoration: line-through; color: var(--color-muted-foreground); font-size: 0.9rem; }
+    .price-new { font-size: 1.35rem; font-weight: 700; color: var(--color-primary); }
+    .actions {
+      display: flex;
+      gap: var(--space-md);
+      justify-content: flex-end;
+    }
+    .btn {
+      font: inherit;
+      font-weight: 600;
+      font-size: 0.9rem;
+      padding: 9px 16px;
+      border-radius: var(--radius-md);
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: background-color 150ms ease, border-color 150ms ease;
+    }
+    .btn-primary { background: var(--color-primary); color: var(--color-on-primary); }
+    .btn-primary:hover { background: var(--color-primary-hover); }
+    .btn-outline { background: var(--color-card); color: var(--color-secondary); border-color: var(--color-border); }
+    .btn-outline:hover { background: var(--color-muted); }
+
+    /* Agent Trace */
+    .trace-panel {
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-lg);
+      background: var(--color-background);
+      padding: var(--space-xl);
+      display: grid;
+      gap: var(--space-md);
+    }
+    .trace-item {
+      background: var(--color-card);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      padding: var(--space-md) var(--space-lg);
+      display: grid;
+      gap: 3px;
+    }
+    .trace-item.paused {
+      border-color: var(--color-accent);
+      background: var(--color-accent-soft);
+    }
+    .trace-top {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.8rem;
+      color: var(--color-primary);
+      font-weight: 600;
+    }
+    .trace-desc { font-size: 0.84rem; color: var(--color-muted-foreground); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">CT</span>
+      <span>CetakTepat — Swiss Print Preflight</span>
+    </div>
+    <nav class="nav" aria-label="Navigasi contoh">
+      <button class="nav-btn active" type="button">Meja Audit</button>
+      <button class="nav-btn" type="button">Antrean 3 Mesin (4)</button>
+      <button class="nav-btn" type="button">Stok &amp; Log WA</button>
+    </nav>
+  </header>
+
+  <main>
+    <section class="section-card">
+      <h2>Palet Warna &amp; Peran Semantik</h2>
+      <p class="sub">Permukaan kertas terang dengan tinta biru navy sebagai primer dan warna semantik ketat hanya untuk status nyata.</p>
+      <ul class="swatches">
+        <li class="swatch"><div class="chip" style="background:#1E3A5F"></div><div><div class="swatch-name">Primary (Tinta)</div><div class="swatch-hex mono">#1E3A5F · AAA</div></div></li>
+        <li class="swatch"><div class="chip" style="background:#F8FAFC"></div><div><div class="swatch-name">Kertas Ground</div><div class="swatch-hex mono">#F8FAFC · AAA</div></div></li>
+        <li class="swatch"><div class="chip" style="background:#0F172A"></div><div><div class="swatch-name">Tinta Gelap</div><div class="swatch-hex mono">#0F172A · 17.8:1</div></div></li>
+        <li class="swatch"><div class="chip" style="background:#B45309"></div><div><div class="swatch-name">Amber HITL / Hemat</div><div class="swatch-hex mono">#B45309 · AA</div></div></li>
+        <li class="swatch"><div class="chip" style="background:#DC2626"></div><div><div class="swatch-name">Merah Margin / Telat</div><div class="swatch-hex mono">#DC2626 · AA</div></div></li>
+        <li class="swatch"><div class="chip" style="background:#15803D"></div><div><div class="swatch-name">Hijau Disetujui</div><div class="swatch-hex mono">#15803D · AA</div></div></li>
+      </ul>
+    </section>
+
+    <section class="section-card">
+      <h2>Pratinjau Komponen Inti — Kartu HITL &amp; Live Agent Trace</h2>
+      <p class="sub">Font UI <strong>Fira Sans</strong> dipasangkan dengan <strong>Fira Code</strong> untuk ukuran kertas, margin, rentang halaman, dan harga.</p>
+      <div class="workspace-grid">
+        <div class="hitl-card">
+          <div class="hitl-head">
+            <span class="hitl-title">Stop-Before-Print · Order <span class="mono">#CT-015</span></span>
+            <span class="tag tag-warn mono">AWAITING_APPROVAL</span>
+          </div>
+          <div class="hitl-body">
+            <div class="page-preview-row">
+              <div class="sheet margin-danger">
+                <span class="tag tag-crit mono">Margin 9.2mm</span>
+                <div class="sheet-lines">
+                  <div class="line narrow"></div>
+                  <div class="line narrow"></div>
+                  <div class="line"></div>
+                  <div class="line"></div>
+                </div>
+                <div class="sheet-meta mono"><span>Hal. 5</span><span>A4</span></div>
+              </div>
+              <div class="sheet">
+                <span class="tag tag-warn mono">Link Biru</span>
+                <div class="sheet-lines">
+                  <div class="line"></div>
+                  <div class="line link-blue"></div>
+                  <div class="line"></div>
+                  <div class="line"></div>
+                </div>
+                <div class="sheet-meta mono"><span>Hal. 12</span><span>A4</span></div>
+              </div>
+              <div class="sheet">
+                <span class="tag tag-ok mono">BW Aman</span>
+                <div class="sheet-lines">
+                  <div class="line"></div>
+                  <div class="line"></div>
+                  <div class="line"></div>
+                  <div class="line"></div>
+                </div>
+                <div class="sheet-meta mono"><span>Hal. 18</span><span>A4</span></div>
+              </div>
+            </div>
+
+            <label class="toggle-row">
+              <span><input type="checkbox" checked> Konversi 10 halaman link biru ke Printer BW</span>
+              <strong class="mono" style="color:var(--color-success)">-Rp12.000</strong>
+            </label>
+            <label class="toggle-row">
+              <span><input type="checkbox" checked> Aktifkan auto-scale 94% untuk hal. 5–10 (margin &lt; 15 mm)</span>
+              <span class="mono" style="color:var(--color-muted-foreground)">Aman Jilid</span>
+            </label>
+
+            <div class="price-strip">
+              <div>
+                <div style="font-size:0.82rem;color:var(--color-muted-foreground)">Total Estimasi Final (36 hal. + Soft Cover Biru)</div>
+                <div class="price-old mono">Rp40.200</div>
+              </div>
+              <div class="price-new mono">Rp28.200</div>
+            </div>
+
+            <div class="actions">
+              <button class="btn btn-outline" type="button">Tahan &amp; Kirim WA</button>
+              <button class="btn btn-primary" type="button">Setujui &amp; Terbitkan Tiket Mesin</button>
+            </div>
+          </div>
+        </div>
+
+        <aside class="trace-panel" aria-label="Live Agent Trace">
+          <strong style="font-size:0.95rem">Live Agent Execution Trace</strong>
+          <div class="trace-item">
+            <div class="trace-top mono"><span>1. inspect_pdf_document</span><span>142ms</span></div>
+            <div class="trace-desc">36 hal. A4 · 24 BW, 10 link biru, 2 warna penuh, 6 hal. margin &lt; 15 mm.</div>
+          </div>
+          <div class="trace-item">
+            <div class="trace-top mono"><span>2. calculate_print_quote</span><span>11ms</span></div>
+            <div class="trace-desc">Standar <span class="mono">Rp40.200</span> · Opsi hemat <span class="mono">Rp28.200</span>.</div>
+          </div>
+          <div class="trace-item">
+            <div class="trace-top mono"><span>3. split_job_to_machines</span><span>9ms</span></div>
+            <div class="trace-desc">BW: <span class="mono">1-13, 16-36</span> (1 mnt) · Warna: <span class="mono">14-15</span> (1 mnt) · Jilid: 12 mnt.</div>
+          </div>
+          <div class="trace-item paused">
+            <div class="trace-top mono" style="color:#78350F"><span>4. HITL_PAUSE</span><span>MENUNGGU</span></div>
+            <div class="trace-desc" style="color:#78350F">Menunggu konfirmasi operator sebelum memotong stok &amp; menerbitkan tiket mesin.</div>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

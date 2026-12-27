@@ -1,0 +1,54 @@
+/* CetakTepat Design Tokens — Swiss Print Preflight */
+/* Derived from ui-ux-pro-max catalog + CetakTepat Master Spec */
+
+:root {
+  /* Core Surfaces & Ink */
+  --color-background: #F8FAFC;
+  --color-foreground: #0F172A;
+  --color-card: #FFFFFF;
+  --color-card-foreground: #0F172A;
+  --color-muted: #E9EEF5;
+  --color-muted-foreground: #475569;
+  --color-border: #CBD5E1;
+
+  /* Brand & Actions */
+  --color-primary: #1E3A5F;
+  --color-primary-hover: #172E4C;
+  --color-on-primary: #FFFFFF;
+  --color-secondary: #334155;
+  --color-on-secondary: #FFFFFF;
+  --color-ring: #1E3A5F;
+
+  /* Semantic States (Strictly Meaningful) */
+  --color-accent: #B45309;
+  --color-on-accent: #FFFFFF;
+  --color-accent-soft: #FEF3C7;
+  --color-destructive: #DC2626;
+  --color-on-destructive: #FFFFFF;
+  --color-destructive-soft: #FEE2E2;
+  --color-success: #15803D;
+  --color-on-success: #FFFFFF;
+  --color-success-soft: #DCFCE7;
+
+  /* Typography */
+  --font-sans: "Fira Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Density 8/10 Spacing Scale */
+  --space-xs: 2px;
+  --space-sm: 4px;
+  --space-md: 8px;
+  --space-lg: 12px;
+  --space-xl: 16px;
+  --space-2xl: 24px;
+  --space-3xl: 32px;
+
+  /* Crisp Print Radii */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+
+  /* Restrained Elevation */
+  --shadow-hitl: 0 4px 14px rgba(15, 23, 42, 0.08);
+  --shadow-drawer: 0 12px 28px rgba(15, 23, 42, 0.14);
+}

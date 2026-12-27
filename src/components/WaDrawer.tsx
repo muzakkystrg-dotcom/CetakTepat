@@ -1,0 +1,160 @@
+"use client";
+
+import { useRef } from "react";
+import { formatDateTimeWib, formatTimeWib, webhookStatusLabel } from "@/lib/format";
+import type { WaNotificationRecord } from "@/lib/types";
+import { CheckCircle2, MessageSquare, Phone, User, X } from "lucide-react";
+import { useDialogFocus } from "./useDialogFocus";
+
+interface WaDrawerProps {
+  notification: WaNotificationRecord | null;
+  onClose: () => void;
+}
+
+export function WaDrawer({ notification, onClose }: WaDrawerProps) {
+  const drawerRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(notification !== null, drawerRef, onClose);
+
+  if (!notification) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex justify-end"
+      style={{ backgroundColor: "var(--color-overlay-backdrop)" }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="wa-drawer-title"
+      onClick={onClose}
+    >
+      <div
+        ref={drawerRef}
+        tabIndex={-1}
+        className="flex h-full w-full max-w-[420px] flex-col border-l border-[var(--color-border)] bg-[var(--color-card)]"
+        style={{ boxShadow: "var(--shadow-drawer)" }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] bg-[var(--color-background)] px-4 py-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <MessageSquare aria-hidden="true" className="h-4 w-4 shrink-0 text-[var(--color-primary)]" />
+              <h2
+                id="wa-drawer-title"
+                className="truncate text-sm font-bold text-[var(--color-foreground)]"
+              >
+                Simulasi webhook WhatsApp
+              </h2>
+            </div>
+            <p className="mt-0.5 text-xs text-[var(--color-muted-foreground)]">
+              Simulasi lokal, bukan API WhatsApp berbayar
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup panel WhatsApp"
+            className="grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] text-[var(--color-secondary)] hover:bg-[var(--color-muted)] sm:min-h-[32px] sm:min-w-[32px]"
+          >
+            <X aria-hidden="true" className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="space-y-1.5 border-b border-[var(--color-border)] bg-[var(--color-card)] px-4 py-3 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[var(--color-muted-foreground)]">
+              <User aria-hidden="true" className="h-3.5 w-3.5" />
+              Penerima (sintetis)
+            </span>
+            <span className="font-semibold text-[var(--color-foreground)]">
+              {notification.recipientName}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[var(--color-muted-foreground)]">
+              <Phone aria-hidden="true" className="h-3.5 w-3.5" />
+              Nomor WA
+            </span>
+            <span className="mono font-medium text-[var(--color-foreground)]">
+              {notification.recipientPhone}
+            </span>
+          </div>
+          {notification.orderCode && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--color-muted-foreground)]">Kode order</span>
+              <span className="mono font-semibold text-[var(--color-primary)]">
+                {notification.orderCode}
+              </span>
+            </div>
+          )}
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[var(--color-muted-foreground)]">Status webhook</span>
+            <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-success-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-success-ink)]">
+              <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
+              {webhookStatusLabel(notification.webhookStatus)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[var(--color-muted-foreground)]">Waktu kirim</span>
+            <span className="mono text-[var(--color-foreground)]">
+              {formatDateTimeWib(notification.sentAt)}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto bg-[var(--color-muted)] p-4">
+          <div className="mx-auto max-w-[330px] overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-background)]">
+            <div className="flex items-center justify-between bg-[var(--color-primary)] px-3 py-2 text-white">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="grid h-7 w-7 shrink-0 place-items-center rounded-[var(--radius-sm)] bg-white/15 mono text-xs font-semibold">
+                  CT
+                </span>
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-semibold leading-tight">
+                    CetakTepat Kampus
+                  </div>
+                  <div className="text-[11px] leading-tight text-slate-200">
+                    Pratinjau pesan pelanggan
+                  </div>
+                </div>
+              </div>
+              <span className="mono text-[11px] text-slate-200">
+                {formatTimeWib(notification.sentAt)}
+              </span>
+            </div>
+
+            <div className="space-y-2 p-3">
+              <div className="mx-auto w-fit rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-white px-2 py-0.5 text-[11px] text-[var(--color-muted-foreground)]">
+                Notifikasi otomatis pasca-audit
+              </div>
+              <div className="whitespace-pre-wrap rounded-[var(--radius-md)] rounded-tl-none border border-[var(--color-success-border)] bg-[var(--color-success-soft)] p-3 text-[13px] leading-relaxed text-[var(--color-foreground)]">
+                {notification.messageBody}
+                <div className="mt-2 flex items-center justify-end gap-1 mono text-[11px] text-[var(--color-success-ink)]">
+                  <span>{formatTimeWib(notification.sentAt)}</span>
+                  <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-4 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-white p-3">
+            <div className="text-xs font-semibold text-[var(--color-foreground)]">
+              Detail log tersimpan
+            </div>
+            <pre className="mt-1.5 overflow-x-auto rounded-[var(--radius-sm)] bg-[var(--color-background)] p-2 mono text-[11px] text-[var(--color-secondary)]">
+              {JSON.stringify(
+                {
+                  id: notification.id,
+                  orderId: notification.orderId,
+                  recipientPhone: notification.recipientPhone,
+                  webhookStatus: notification.webhookStatus,
+                  sentAt: notification.sentAt,
+                },
+                null,
+                2,
+              )}
+            </pre>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
