@@ -29,6 +29,7 @@ export {
   Save,
   Scissors,
   ShieldAlert,
+  Terminal,
   Trash2,
   Upload,
   User,

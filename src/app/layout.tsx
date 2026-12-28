@@ -1,18 +1,18 @@
 import type { Metadata } from "next";
-import { Fira_Code, Fira_Sans } from "next/font/google";
+import { IBM_Plex_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 
-const firaSans = Fira_Sans({
+const plusJakartaSans = Plus_Jakarta_Sans({
   subsets: ["latin"],
   weight: ["400", "500", "600", "700"],
-  variable: "--font-fira-sans",
+  variable: "--font-plus-jakarta-sans",
   display: "swap",
 });
 
-const firaCode = Fira_Code({
+const ibmPlexMono = IBM_Plex_Mono({
   subsets: ["latin"],
   weight: ["400", "500", "600"],
-  variable: "--font-fira-code",
+  variable: "--font-ibm-plex-mono",
   display: "swap",
 });
 
@@ -30,10 +30,10 @@ export default function RootLayout({
   return (
     <html
       lang="id"
-      className={`${firaSans.variable} ${firaCode.variable}`}
+      className={`${plusJakartaSans.variable} ${ibmPlexMono.variable}`}
       style={{ colorScheme: "light" }}
     >
-      <body className="font-sans antialiased bg-[var(--color-background)] text-[var(--color-foreground)] min-h-screen">
+      <body className="min-h-screen bg-[var(--color-background)] font-sans text-[var(--color-foreground)] antialiased">
         {children}
       </body>
     </html>

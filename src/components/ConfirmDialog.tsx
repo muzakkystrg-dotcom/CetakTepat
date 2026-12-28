@@ -48,12 +48,15 @@ export function ConfirmDialog({
         ref={dialogRef}
         tabIndex={-1}
         className="w-full max-w-[440px] overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)]"
-        style={{ boxShadow: "var(--shadow-drawer)" }}
+        style={{ boxShadow: "var(--shadow-hitl)" }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] bg-[var(--color-destructive-surface-subtle)] px-4 py-3">
+        <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] bg-[var(--color-destructive-surface-subtle)] px-5 py-3.5">
           <div className="flex items-center gap-2">
-            <AlertTriangle aria-hidden="true" className="h-4 w-4 shrink-0 text-[var(--color-destructive)]" />
+            <AlertTriangle
+              aria-hidden="true"
+              className="h-4 w-4 shrink-0 text-[var(--color-destructive)]"
+            />
             <h2
               id="confirm-dialog-title"
               className="text-sm font-bold text-[var(--color-destructive-ink-strong)]"
@@ -66,13 +69,13 @@ export function ConfirmDialog({
             disabled={isBusy}
             onClick={onClose}
             aria-label="Tutup dialog konfirmasi"
-            className="grid min-h-[44px] min-w-[44px] place-items-center rounded-[var(--radius-md)] border border-[var(--color-destructive-border)] bg-[var(--color-card)] text-[var(--color-destructive-ink)] hover:bg-[var(--color-destructive-soft)] disabled:opacity-50 sm:min-h-[32px] sm:min-w-[32px]"
+            className="grid min-h-[44px] min-w-[44px] place-items-center rounded-[var(--radius-md)] border border-[var(--color-destructive-border)] bg-[var(--color-card)] text-[var(--color-destructive-ink)] transition-colors hover:bg-[var(--color-destructive-soft)] disabled:opacity-50 sm:min-h-[32px] sm:min-w-[32px]"
           >
             <X aria-hidden="true" className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="px-4 py-4">
+        <div className="px-5 py-4">
           <p
             id="confirm-dialog-description"
             className="text-sm leading-relaxed text-[var(--color-secondary)]"
@@ -81,12 +84,12 @@ export function ConfirmDialog({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--color-border)] bg-[var(--color-background)] px-4 py-3">
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--color-border)] bg-[var(--color-background)] px-5 py-3">
           <button
             type="button"
             disabled={isBusy}
             onClick={onClose}
-            className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-4 py-2 text-xs font-semibold text-[var(--color-secondary)] hover:bg-[var(--color-muted)] disabled:opacity-50 sm:min-h-[34px]"
+            className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-4 py-2 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] disabled:opacity-50 sm:min-h-[34px]"
           >
             {cancelLabel}
           </button>
@@ -94,9 +97,12 @@ export function ConfirmDialog({
             type="button"
             disabled={isBusy}
             onClick={onConfirm}
-            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--color-destructive)] px-4 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[34px]"
+            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--color-destructive)] px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[34px]"
           >
-            <RotateCcw aria-hidden="true" className={`h-3.5 w-3.5 ${isBusy ? "animate-spin" : ""}`} />
+            <RotateCcw
+              aria-hidden="true"
+              className={`h-3.5 w-3.5 ${isBusy ? "animate-spin" : ""}`}
+            />
             {isBusy ? "Mereset..." : confirmLabel}
           </button>
         </div>

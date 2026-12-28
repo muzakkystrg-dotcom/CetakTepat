@@ -130,7 +130,7 @@ function humanizeRequestError(action: string, serverMessage?: string): string {
 function WorkspaceSkeleton() {
   return (
     <div
-      className="mx-auto max-w-[1440px] space-y-3 p-3 sm:p-4 lg:p-5"
+      className="mx-auto max-w-[1440px] space-y-4 p-3 sm:p-6"
       aria-busy="true"
     >
       <p
@@ -139,31 +139,24 @@ function WorkspaceSkeleton() {
       >
         Memuat meja audit &amp; antrean 3 mesin...
       </p>
-      <div className="grid min-h-[540px] grid-cols-1 items-start gap-4 lg:grid-cols-[310px_minmax(0,1fr)] xl:grid-cols-[310px_minmax(0,1fr)_330px]">
-        <div className="min-h-[540px] space-y-3 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] p-4">
-          <div className="h-4 w-40 rounded bg-[var(--color-muted)]" />
-          <div className="h-20 rounded-[var(--radius-md)] bg-[var(--color-background)]" />
-          <div className="h-20 rounded-[var(--radius-md)] bg-[var(--color-background)]" />
-          <div className="h-20 rounded-[var(--radius-md)] bg-[var(--color-background)]" />
-          <div className="h-24 rounded-[var(--radius-md)] bg-[var(--color-muted)]/60" />
-          <div className="h-9 rounded-[var(--radius-md)] bg-[var(--color-muted)]" />
-        </div>
-        <div className="min-h-[540px] space-y-4 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] p-5">
-          <div className="h-5 w-48 rounded bg-[var(--color-muted)]" />
-          <div className="h-4 w-full max-w-md rounded bg-[var(--color-background)]" />
-          <div className="grid grid-cols-2 gap-3 pt-2 sm:grid-cols-3">
-            <div className="aspect-[210/270] rounded-[var(--radius-md)] bg-[var(--color-background)]" />
-            <div className="aspect-[210/270] rounded-[var(--radius-md)] bg-[var(--color-background)]" />
-            <div className="hidden aspect-[210/270] rounded-[var(--radius-md)] bg-[var(--color-background)] sm:block" />
+      <div className="grid min-h-[480px] grid-cols-1 items-start gap-6 lg:grid-cols-12">
+        <div className="min-h-[420px] space-y-4 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] p-6 lg:col-span-8">
+          <div className="h-7 w-72 max-w-full rounded-[var(--radius-sm)] bg-[var(--color-muted)]" />
+          <div className="h-4 w-full max-w-lg rounded-[var(--radius-sm)] bg-[var(--color-background)]" />
+          <div className="h-56 rounded-[var(--radius-lg)] border-2 border-dashed border-[var(--color-border)] bg-[var(--color-background)]" />
+          <div className="flex flex-wrap gap-2">
+            <div className="h-8 w-28 rounded-[var(--radius-sm)] bg-[var(--color-muted)]" />
+            <div className="h-8 w-28 rounded-[var(--radius-sm)] bg-[var(--color-muted)]" />
+            <div className="h-8 w-28 rounded-[var(--radius-sm)] bg-[var(--color-muted)]" />
           </div>
-          <div className="h-36 rounded-[var(--radius-md)] bg-[var(--color-muted)]/60" />
         </div>
-        <div className="hidden min-h-[540px] space-y-2.5 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-background)] p-4 xl:block">
-          <div className="h-4 w-44 rounded bg-[var(--color-muted)]" />
-          <div className="h-16 rounded-[var(--radius-md)] bg-white" />
-          <div className="h-16 rounded-[var(--radius-md)] bg-white" />
-          <div className="h-16 rounded-[var(--radius-md)] bg-white" />
-          <div className="h-16 rounded-[var(--radius-md)] bg-white" />
+        <div className="min-h-[420px] space-y-4 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] p-5 lg:col-span-4">
+          <div className="h-5 w-44 rounded-[var(--radius-sm)] bg-[var(--color-muted)]" />
+          <div className="h-10 rounded-[var(--radius-md)] bg-[var(--color-background)]" />
+          <div className="h-10 rounded-[var(--radius-md)] bg-[var(--color-background)]" />
+          <div className="h-10 rounded-[var(--radius-md)] bg-[var(--color-background)]" />
+          <div className="h-16 rounded-[var(--radius-md)] bg-[var(--color-muted)]" />
+          <div className="h-11 rounded-[var(--radius-md)] bg-[var(--color-muted)]" />
         </div>
       </div>
     </div>
@@ -198,6 +191,7 @@ export function CetakTepatApp() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [waPreview, setWaPreview] = useState<WaNotificationRecord | null>(null);
   const [previewPage, setPreviewPage] = useState<PageInspection | null>(null);
+  const [traceDrawerOpen, setTraceDrawerOpen] = useState(false);
 
   const showToast = useCallback(
     (kind: ToastMessage["kind"], text: string, retry?: () => void) => {
@@ -454,7 +448,7 @@ export function CetakTepatApp() {
         const inspection = await inspectBytes(bytes, file.name, file.size);
         showToast(
           "success",
-          `PDF ${file.name} berhasil dipindai (${inspection.pageCount} hal). Klik "Jalankan audit agen".`,
+          `PDF ${file.name} berhasil dipindai (${inspection.pageCount} hal.). Klik "Periksa Dokumen".`,
         );
       } catch (err) {
         showToast(
@@ -474,6 +468,7 @@ export function CetakTepatApp() {
   }, [activeInspection, executeAudit, form, activeScenarioId]);
 
   const handleNewOrder = useCallback(() => {
+    setTraceDrawerOpen(false);
     setActiveScenarioId(null);
     setActiveInspection(null);
     setActivePdfBytes(null);
@@ -529,7 +524,7 @@ export function CetakTepatApp() {
         previousFinishAt &&
         newFinishAt &&
         formatTimeWib(previousFinishAt) !== formatTimeWib(newFinishAt)
-          ? ` Estimasi selesai diperbarui: ${formatTimeWib(previousFinishAt)} WIB → ${formatTimeWib(newFinishAt)} WIB.`
+          ? ` Estimasi selesai diperbarui dari ${formatTimeWib(previousFinishAt)} WIB menjadi ${formatTimeWib(newFinishAt)} WIB.`
           : newFinishAt
             ? ` Estimasi selesai terbaru: ${formatTimeWib(newFinishAt)} WIB.`
             : "";
@@ -720,6 +715,7 @@ export function CetakTepatApp() {
       setOrderQueueVersions({});
       setOrderConflictMessages({});
       setActiveScenarioId(null);
+      setTraceDrawerOpen(false);
       setWaPreview(null);
       setPreviewPage(null);
       setForm(DEFAULT_FORM);
@@ -850,6 +846,7 @@ export function CetakTepatApp() {
 
   const handleTabChange = useCallback(
     (tab: ActiveTab) => {
+      setTraceDrawerOpen(false);
       navigate(tab, tab === "audit" ? activeOrderId : null);
     },
     [activeOrderId, navigate],
@@ -857,7 +854,9 @@ export function CetakTepatApp() {
 
   // Global keyboard shortcuts: 1/2/3 tabs, Ctrl/Cmd+Enter run audit
   const isDialogOpenRef = useRef(false);
-  isDialogOpenRef.current = Boolean(waPreview || previewPage || confirmResetOpen);
+  isDialogOpenRef.current = Boolean(
+    waPreview || previewPage || confirmResetOpen || traceDrawerOpen,
+  );
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -923,7 +922,6 @@ export function CetakTepatApp() {
         activeTab={activeTab}
         onTabChange={handleTabChange}
         activeJobCount={activeJobCount}
-        engineMode={dashboard?.engineMode ?? "deterministic"}
         isResetting={isResetting}
         onResetDemo={() => setConfirmResetOpen(true)}
       />
@@ -1025,6 +1023,7 @@ export function CetakTepatApp() {
                 activeOrder={activeOrder}
                 activeInspection={activeInspection}
                 activeMeta={activeMeta}
+                machineJobs={dashboard.machineJobs}
                 pricingRules={dashboard.pricingRules}
                 engineMode={dashboard.engineMode}
                 form={form}
@@ -1038,6 +1037,8 @@ export function CetakTepatApp() {
                 activeScenarioId={activeScenarioId}
                 loadingScenarioId={loadingScenarioId}
                 queueConflictMessage={queueConflictMessage}
+                isTraceDrawerOpen={traceDrawerOpen}
+                onTraceDrawerOpenChange={setTraceDrawerOpen}
                 onRunScenario={handleRunScenario}
                 onUploadPdf={handleUploadPdf}
                 onRunAudit={handleRunAudit}
@@ -1081,7 +1082,7 @@ export function CetakTepatApp() {
       <footer className="mt-6 border-t border-[var(--color-border)] bg-[var(--color-card)]">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 px-3 py-3 text-xs text-[var(--color-muted-foreground)] sm:px-5">
           <span>
-            <strong className="font-semibold text-[var(--color-primary)]">CetakTepat</strong> Preflight · Inspeksi PDF lokal
+            <strong className="font-semibold text-[var(--color-foreground)]">CetakTepat</strong> · Inspeksi PDF lokal
           </span>
           <span>Data skenario demo bersifat sintetis</span>
         </div>

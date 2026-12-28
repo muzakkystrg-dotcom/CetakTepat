@@ -1,40 +1,65 @@
-/* CetakTepat Design Tokens — Swiss Print Preflight */
-/* Derived from ui-ux-pro-max catalog + CetakTepat Master Spec */
+/* CetakTepat Design Tokens: Opsi B - Offset Cobalt (Production Pressroom) */
+/* Approved 2026-12-28 | WCAG AA/AAA verified via contrast-check.py */
 
 :root {
+  color-scheme: light;
+
   /* Core Surfaces & Ink */
-  --color-background: #F8FAFC;
+  --color-background: #F7F8FA;
   --color-foreground: #0F172A;
   --color-card: #FFFFFF;
   --color-card-foreground: #0F172A;
-  --color-muted: #E9EEF5;
+  --color-muted: #EEF2F6;
   --color-muted-foreground: #475569;
-  --color-border: #CBD5E1;
+  --color-border: #DCE2EA;
+  --color-surface-subtle: #F1F5F9;
+  --color-overlay-backdrop: rgba(15, 23, 42, 0.25);
 
-  /* Brand & Actions */
-  --color-primary: #1E3A5F;
-  --color-primary-hover: #172E4C;
+  /* Brand & Actions (Offset Cobalt) */
+  --color-primary: #1D4ED8;
+  --color-primary-hover: #1E40AF;
+  --color-primary-soft: #EFF6FF;
   --color-on-primary: #FFFFFF;
   --color-secondary: #334155;
   --color-on-secondary: #FFFFFF;
-  --color-ring: #1E3A5F;
+  --color-ring: #1D4ED8;
 
   /* Semantic States (Strictly Meaningful) */
   --color-accent: #B45309;
   --color-on-accent: #FFFFFF;
   --color-accent-soft: #FEF3C7;
+  --color-accent-ink: #78350F;
+  --color-accent-border: #FCD34D;
+  --color-accent-border-soft: #FDE68A;
+
   --color-destructive: #DC2626;
   --color-on-destructive: #FFFFFF;
   --color-destructive-soft: #FEE2E2;
+  --color-destructive-ink: #991B1B;
+  --color-destructive-ink-strong: #7F1D1D;
+  --color-destructive-border: #FCA5A5;
+  --color-destructive-surface-subtle: #FFF5F5;
+
   --color-success: #15803D;
   --color-on-success: #FFFFFF;
   --color-success-soft: #DCFCE7;
+  --color-success-ink: #166534;
+  --color-success-ink-strong: #14532D;
+  --color-success-border: #86EFAC;
+  --color-success-surface-subtle: #F0FDF4;
+
+  --color-info: #475569;
+  --color-info-ink: #1D4ED8;
+  --color-info-soft: #EFF6FF;
+  --color-info-badge: #EEF2F6;
+  --color-info-border: #BFDBFE;
+  --color-margin-guide-safe: rgba(29, 78, 216, 0.45);
 
   /* Typography */
-  --font-sans: "Fira Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: var(--font-plus-jakarta-sans), "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: var(--font-ibm-plex-mono), "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* Density 8/10 Spacing Scale */
+  /* Spacing Scale */
   --space-xs: 2px;
   --space-sm: 4px;
   --space-md: 8px;
@@ -43,12 +68,12 @@
   --space-2xl: 24px;
   --space-3xl: 32px;
 
-  /* Crisp Print Radii */
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
+  /* Radii Hierarchy */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
 
   /* Restrained Elevation */
-  --shadow-hitl: 0 4px 14px rgba(15, 23, 42, 0.08);
-  --shadow-drawer: 0 12px 28px rgba(15, 23, 42, 0.14);
+  --shadow-hitl: 0 6px 20px rgba(15, 23, 42, 0.08);
+  --shadow-drawer: -8px 0 28px rgba(15, 23, 42, 0.14);
 }

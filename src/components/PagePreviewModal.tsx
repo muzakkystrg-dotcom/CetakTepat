@@ -77,7 +77,7 @@ export function PagePreviewModal({
     page.colorType === "FULL_COLOR"
       ? {
           label: "Warna penuh",
-          cls: "bg-[var(--color-info-badge)] text-[var(--color-info-ink)]",
+          cls: "bg-[var(--color-primary-soft)] text-[var(--color-primary)]",
         }
       : page.colorType === "ACCIDENTAL_COLOR"
         ? {
@@ -104,27 +104,27 @@ export function PagePreviewModal({
         ref={dialogRef}
         tabIndex={-1}
         className="flex max-h-[92vh] w-full max-w-[780px] flex-col overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)]"
-        style={{ boxShadow: "var(--shadow-drawer)" }}
+        style={{ boxShadow: "var(--shadow-hitl)" }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] bg-[var(--color-background)] px-4 py-3">
+        <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] bg-[var(--color-card)] px-5 py-3.5">
           <div className="min-w-0">
             <h2
               id="page-preview-title"
               title={fileName}
-              className="truncate text-sm font-bold text-[var(--color-foreground)]"
+              className="truncate text-sm font-bold text-[var(--color-foreground)] tabular-nums"
             >
-              Pratinjau halaman <span className="mono">{page.pageNumber}</span>: {fileName}
+              Pratinjau halaman {page.pageNumber}: {fileName}
             </h2>
-            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
-              <span className="mono rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-white px-2 py-0.5 font-semibold text-[var(--color-primary)]">
-                {page.paperSize} · {page.widthMm.toFixed(0)}×{page.heightMm.toFixed(0)} mm
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
+              <span className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-background)] px-2 py-0.5 font-semibold text-[var(--color-foreground)] tabular-nums">
+                {page.paperSize} · {page.widthMm.toFixed(0)} x {page.heightMm.toFixed(0)} mm
               </span>
               <span className={`rounded-[var(--radius-sm)] px-2 py-0.5 font-semibold ${colorBadge.cls}`}>
                 {colorBadge.label}
               </span>
               <span
-                className={`mono inline-flex items-center gap-1 rounded-[var(--radius-sm)] px-2 py-0.5 font-semibold ${
+                className={`inline-flex items-center gap-1 rounded-[var(--radius-sm)] px-2 py-0.5 font-semibold tabular-nums ${
                   isMarginAlert
                     ? "bg-[var(--color-destructive-soft)] text-[var(--color-destructive-ink)]"
                     : "bg-[var(--color-muted)] text-[var(--color-secondary)]"
@@ -139,7 +139,7 @@ export function PagePreviewModal({
             type="button"
             onClick={onClose}
             aria-label="Tutup pratinjau halaman"
-            className="grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-white text-[var(--color-secondary)] hover:bg-[var(--color-muted)] sm:min-h-[32px] sm:min-w-[32px]"
+            className="grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] sm:min-h-[32px] sm:min-w-[32px]"
           >
             <X aria-hidden="true" className="h-4 w-4" />
           </button>
@@ -161,14 +161,14 @@ export function PagePreviewModal({
                     Batas 15mm
                   </span>
                 </div>
-                <div className="relative inline-block overflow-hidden border border-[var(--color-border)] bg-white">
+                <div className="relative inline-block overflow-hidden border border-[var(--color-border)] bg-[var(--color-card)]">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={highResUrl}
                     alt={`Halaman ${page.pageNumber} dari ${fileName}`}
                     width={Math.round(page.widthMm || 210)}
                     height={Math.round(page.heightMm || 297)}
-                    className="block h-auto max-h-[58vh] w-auto max-w-full bg-white"
+                    className="block h-auto max-h-[58vh] w-auto max-w-full bg-[var(--color-card)]"
                   />
                   <div
                     aria-hidden="true"
@@ -184,7 +184,7 @@ export function PagePreviewModal({
               </>
             ) : (
               <div
-                className="flex w-[280px] items-center justify-center border border-[var(--color-border)] bg-white p-4 text-center text-xs text-[var(--color-muted-foreground)]"
+                className="flex w-[280px] items-center justify-center border border-[var(--color-border)] bg-[var(--color-card)] p-4 text-center text-xs text-[var(--color-muted-foreground)]"
                 style={{ aspectRatio: paperAspect, maxHeight: "58vh" }}
               >
                 Thumbnail halaman tidak tersedia (unggah ulang PDF untuk merender pratinjau).
@@ -196,18 +196,18 @@ export function PagePreviewModal({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] bg-[var(--color-card)] px-4 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] bg-[var(--color-card)] px-5 py-3 text-xs">
           <div className="flex flex-wrap items-center gap-3 text-[var(--color-muted-foreground)]">
             <span>
               Rasio piksel warna:{" "}
-              <strong className="mono text-[var(--color-foreground)]">
+              <strong className="font-semibold text-[var(--color-foreground)] tabular-nums">
                 {(page.colorRatio * 100).toFixed(2)}%
               </strong>
             </span>
             {isMarginAlert ? (
               <span className="inline-flex items-center gap-1 font-semibold text-[var(--color-destructive-ink)]">
                 <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-                Di bawah batas aman jilid 15 mm (risiko terpotong lem/lakban)
+                Di bawah batas aman jilid 15 mm (berisiko terpotong jilid)
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 font-semibold text-[var(--color-success-ink)]">
@@ -219,7 +219,7 @@ export function PagePreviewModal({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[44px] rounded-[var(--radius-md)] border border-[var(--color-border)] bg-white px-3.5 py-1.5 font-semibold text-[var(--color-secondary)] hover:bg-[var(--color-muted)] sm:min-h-[32px]"
+            className="min-h-[44px] rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-3.5 py-1.5 font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] sm:min-h-[34px]"
           >
             Tutup
           </button>
