@@ -51,7 +51,7 @@ export function ConfirmDialog({
         style={{ boxShadow: "var(--shadow-hitl)" }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] bg-[var(--color-destructive-surface-subtle)] px-5 py-3.5">
+        <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] bg-[var(--color-destructive-surface-subtle)] px-4 py-3">
           <div className="flex items-center gap-2">
             <AlertTriangle
               aria-hidden="true"
@@ -89,7 +89,7 @@ export function ConfirmDialog({
             type="button"
             disabled={isBusy}
             onClick={onClose}
-            className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-4 py-2 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] disabled:opacity-50 sm:min-h-[34px]"
+            className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-4 py-2 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] disabled:opacity-50 lg:min-h-[34px]"
           >
             {cancelLabel}
           </button>

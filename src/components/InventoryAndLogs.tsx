@@ -112,12 +112,12 @@ export function InventoryAndLogs({
 
   return (
     <div className="mx-auto max-w-[1440px] space-y-5 p-3 sm:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] px-5 py-4">
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] px-3 py-3 sm:px-5 sm:py-4">
         <div>
           <h1 className="text-lg font-bold tracking-tight text-[var(--color-foreground)]">
             Stok, tarif &amp; log WA
           </h1>
-          <p className="mt-0.5 text-xs text-[var(--color-muted-foreground)]">
+          <p className="mt-1 max-w-[65ch] text-xs text-[var(--color-muted-foreground)]">
             Kelola stok bahan baku, tarif cetak deterministik, tiket kerja PDF, dan log simulasi WhatsApp.
           </p>
         </div>
@@ -125,7 +125,7 @@ export function InventoryAndLogs({
         <div
           role="tablist"
           aria-label="Sub-halaman stok dan riwayat"
-          className="inline-flex rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-muted)] p-1"
+          className="grid w-full grid-cols-2 gap-1 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-muted)] p-1 sm:inline-flex sm:w-auto"
         >
           <button
             id="subtab-stock-pricing"
@@ -134,7 +134,7 @@ export function InventoryAndLogs({
             aria-selected={subTab === "stock_pricing"}
             aria-controls="panel-stock-pricing"
             onClick={() => setSubTab("stock_pricing")}
-            className={`min-h-[44px] whitespace-nowrap rounded-[var(--radius-sm)] px-3.5 py-1.5 text-xs font-semibold transition-colors sm:min-h-[34px] ${
+            className={`min-h-[44px] whitespace-nowrap rounded-[var(--radius-sm)] px-3 py-2 text-xs font-semibold transition-colors lg:min-h-[36px] ${
               subTab === "stock_pricing"
                 ? "bg-[var(--color-primary)] text-white"
                 : "text-[var(--color-secondary)] hover:text-[var(--color-foreground)]"
@@ -149,13 +149,14 @@ export function InventoryAndLogs({
             aria-selected={subTab === "history_wa"}
             aria-controls="panel-history-wa"
             onClick={() => setSubTab("history_wa")}
-            className={`min-h-[44px] whitespace-nowrap rounded-[var(--radius-sm)] px-3.5 py-1.5 text-xs font-semibold transition-colors tabular-nums sm:min-h-[34px] ${
+            className={`min-h-[44px] whitespace-nowrap rounded-[var(--radius-sm)] px-3 py-2 text-xs font-semibold transition-colors tabular-nums lg:min-h-[36px] ${
               subTab === "history_wa"
                 ? "bg-[var(--color-primary)] text-white"
                 : "text-[var(--color-secondary)] hover:text-[var(--color-foreground)]"
             }`}
           >
-            Riwayat Order &amp; Log WA ({orders.length})
+            <span className="sm:hidden">Riwayat &amp; WA ({orders.length})</span>
+            <span className="hidden sm:inline">Riwayat Order &amp; Log WA ({orders.length})</span>
           </button>
         </div>
       </div>
@@ -251,7 +252,7 @@ export function InventoryAndLogs({
                           </td>
                           <td className="px-4 py-3">
                             <span
-                              className={`inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-2 py-0.5 text-[11px] font-semibold ${status.badgeCls}`}
+                              className={`inline-flex items-center gap-2 rounded-[var(--radius-sm)] px-2 py-0.5 text-xs font-semibold ${status.badgeCls}`}
                             >
                               <span
                                 aria-hidden="true"
@@ -266,7 +267,7 @@ export function InventoryAndLogs({
                               onClick={() => handleRestock(item)}
                               disabled={savingSku === item.sku}
                               aria-label={`Tambah stok ${item.name} sebanyak ${delta} ${item.unit}`}
-                              className="inline-flex min-h-[44px] items-center gap-1 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary-soft)] disabled:opacity-50 tabular-nums sm:min-h-[32px]"
+                              className="inline-flex min-h-[44px] items-center gap-1 rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-1 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary-soft)] disabled:opacity-50 tabular-nums lg:min-h-[32px]"
                             >
                               <Plus aria-hidden="true" className="h-3 w-3" />
                               {savingSku === item.sku ? "..." : `${delta}`}
@@ -364,33 +365,33 @@ export function InventoryAndLogs({
                                   });
                                 }
                               }}
-                              className={`min-h-[44px] w-28 rounded-[var(--radius-md)] border bg-[var(--color-card)] px-2.5 py-1 text-right text-base font-semibold text-[var(--color-foreground)] tabular-nums sm:min-h-[32px] sm:text-xs ${
+                              className={`min-h-[44px] w-28 rounded-[var(--radius-md)] border bg-[var(--color-card)] px-3 py-1 text-right text-base font-semibold text-[var(--color-foreground)] tabular-nums lg:min-h-[32px] lg:text-xs ${
                                 err
                                   ? "border-[var(--color-destructive)]"
                                   : dirty
                                     ? "border-[var(--color-primary)]"
-                                    : "border-[var(--color-border)]"
+                                    : "border-[var(--color-input-border)]"
                               }`}
                             />
                             {err && (
                               <p
                                 id={errId}
                                 role="alert"
-                                className="mt-1 text-right text-[11px] font-medium text-[var(--color-destructive-ink)]"
+                                className="mt-1 text-right text-xs font-medium text-[var(--color-destructive-ink)]"
                               >
                                 {err}
                               </p>
                             )}
                           </td>
-                          <td className="px-4 py-2.5 text-right align-top">
+                          <td className="px-4 py-2 text-right align-top">
                             <button
                               type="button"
                               onClick={() => handleSavePrice(rule)}
                               disabled={savingRule === rule.ruleKey || !dirty}
-                              className={`inline-flex min-h-[44px] items-center gap-1 rounded-[var(--radius-md)] border px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 sm:min-h-[32px] ${
+                              className={`inline-flex min-h-[44px] items-center gap-1 rounded-[var(--radius-md)] border px-3 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 lg:min-h-[32px] ${
                                 dirty
                                   ? "border-[var(--color-primary)] bg-[var(--color-primary)] text-white hover:bg-[var(--color-primary-hover)]"
-                                  : "border-[var(--color-border)] bg-[var(--color-card)] text-[var(--color-secondary)] hover:bg-[var(--color-muted)]"
+                                  : "border-[var(--color-input-border)] bg-[var(--color-card)] text-[var(--color-secondary)] hover:bg-[var(--color-muted)]"
                               }`}
                             >
                               <Save aria-hidden="true" className="h-3 w-3" />
@@ -471,11 +472,11 @@ export function InventoryAndLogs({
                                 e.stopPropagation();
                                 onSelectOrder(order.id);
                               }}
-                              className="mono font-bold text-[var(--color-primary)] hover:underline"
+                              className="inline-flex min-h-[28px] items-center mono font-bold text-[var(--color-primary)] hover:underline"
                             >
                               {order.orderCode}
                             </button>
-                            <div className="mt-0.5 text-[11px] text-[var(--color-muted-foreground)] tabular-nums">
+                            <div className="mt-0.5 text-xs text-[var(--color-muted-foreground)] tabular-nums">
                               {formatDateTimeWib(order.createdAt)}
                             </div>
                           </td>
@@ -483,7 +484,7 @@ export function InventoryAndLogs({
                             <div className="font-semibold text-[var(--color-foreground)]">
                               {order.customerName}
                             </div>
-                            <div className="text-[11px] text-[var(--color-muted-foreground)] tabular-nums">
+                            <div className="text-xs text-[var(--color-muted-foreground)] tabular-nums">
                               {order.customerPhone}
                             </div>
                           </td>
@@ -494,13 +495,13 @@ export function InventoryAndLogs({
                             >
                               {order.fileName}
                             </div>
-                            <div className="text-[11px] text-[var(--color-muted-foreground)] tabular-nums">
+                            <div className="text-xs text-[var(--color-muted-foreground)] tabular-nums">
                               {order.pageCount} hal. · {bindingLabel(order.bindingType)}
                             </div>
                           </td>
                           <td className="px-4 py-3">
                             <span
-                              className={`inline-flex rounded-[var(--radius-sm)] px-2 py-0.5 text-[11px] font-semibold ${statusBadgeStyle(order.status)}`}
+                              className={`inline-flex rounded-[var(--radius-sm)] px-2 py-0.5 text-xs font-semibold ${statusBadgeStyle(order.status)}`}
                             >
                               {orderStatusLabel(order.status)}
                             </span>
@@ -525,13 +526,13 @@ export function InventoryAndLogs({
                             )}
                           </td>
                           <td className="px-4 py-3 text-right">
-                            <div className="inline-flex items-center justify-end gap-1.5">
+                            <div className="inline-flex items-center justify-end gap-2">
                               {order.status === "APPROVED" ? (
                                 <a
                                   href={`/api/orders/${order.id}/ticket`}
                                   download={`Tiket-${order.orderCode.replace(/^#/, "")}.pdf`}
                                   onClick={(e) => e.stopPropagation()}
-                                  className="inline-flex min-h-[44px] items-center gap-1 whitespace-nowrap rounded-[var(--radius-md)] border border-[var(--color-primary)] bg-[var(--color-card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary-soft)] sm:min-h-[30px]"
+                                  className="inline-flex min-h-[44px] items-center gap-1 whitespace-nowrap rounded-[var(--radius-md)] border border-[var(--color-primary)] bg-[var(--color-card)] px-3 py-1 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary-soft)] lg:min-h-[32px]"
                                 >
                                   <Download aria-hidden="true" className="h-3 w-3 shrink-0" />
                                   Tiket PDF
@@ -539,7 +540,7 @@ export function InventoryAndLogs({
                               ) : (
                                 <span
                                   title="Terkunci sebelum disetujui operator (HITL)"
-                                  className="inline-flex min-h-[44px] items-center gap-1 whitespace-nowrap rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-background)] px-2.5 py-1 text-[11px] font-medium text-[var(--color-muted-foreground)] sm:min-h-[30px]"
+                                  className="inline-flex min-h-[44px] items-center gap-1 whitespace-nowrap rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-1 text-xs font-medium text-[var(--color-muted-foreground)] lg:min-h-[32px]"
                                 >
                                   <Lock aria-hidden="true" className="h-3 w-3 shrink-0" />
                                   Terkunci
@@ -553,7 +554,7 @@ export function InventoryAndLogs({
                                     e.stopPropagation();
                                     onOpenWa(latestWa);
                                   }}
-                                  className="inline-flex min-h-[44px] items-center gap-1 whitespace-nowrap rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] sm:min-h-[30px]"
+                                  className="inline-flex min-h-[44px] items-center gap-1 whitespace-nowrap rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-1 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] lg:min-h-[32px]"
                                 >
                                   <MessageSquare aria-hidden="true" className="h-3 w-3 shrink-0" />
                                   Lihat WA
@@ -616,8 +617,8 @@ export function InventoryAndLogs({
                         <span className="text-[var(--color-muted-foreground)] tabular-nums">
                           {wa.recipientPhone}
                         </span>
-                        <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-success-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--color-success-ink)]">
-                          <CheckCircle2 aria-hidden="true" className="h-2.5 w-2.5" />
+                        <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-success-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--color-success-ink)]">
+                          <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
                           {webhookStatusLabel(wa.webhookStatus)}
                         </span>
                       </div>
@@ -625,7 +626,7 @@ export function InventoryAndLogs({
                         {wa.messageBody}
                       </p>
                     </div>
-                    <span className="shrink-0 text-[11px] text-[var(--color-muted-foreground)] tabular-nums">
+                    <span className="shrink-0 text-xs text-[var(--color-muted-foreground)] tabular-nums">
                       {formatDateTimeWib(wa.sentAt)}
                     </span>
                   </button>

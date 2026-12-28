@@ -11,6 +11,7 @@
   --color-muted: #EEF2F6;
   --color-muted-foreground: #475569;
   --color-border: #DCE2EA;
+  --color-input-border: #64748B;
   --color-surface-subtle: #F1F5F9;
   --color-overlay-backdrop: rgba(15, 23, 42, 0.25);
 
@@ -87,9 +88,15 @@ html {
   scrollbar-gutter: stable;
 }
 
-@media (min-width: 640px) {
+@media (min-width: 768px) {
   html {
     scroll-padding-top: 68px;
+  }
+}
+
+@media (max-width: 1023px) {
+  html {
+    scroll-padding-bottom: 96px;
   }
 }
 

@@ -139,7 +139,7 @@ export function PagePreviewModal({
             type="button"
             onClick={onClose}
             aria-label="Tutup pratinjau halaman"
-            className="grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] sm:min-h-[32px] sm:min-w-[32px]"
+            className="grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] lg:min-h-[32px] lg:min-w-[32px]"
           >
             <X aria-hidden="true" className="h-4 w-4" />
           </button>
@@ -152,7 +152,7 @@ export function PagePreviewModal({
                 <div className="relative h-6 w-full">
                   <span
                     style={{ left: `${lineLeftPct}%` }}
-                    className={`mono absolute bottom-1 whitespace-nowrap rounded-[var(--radius-sm)] px-1.5 py-0.5 text-[10px] font-semibold text-white ${
+                    className={`mono absolute bottom-1 whitespace-nowrap rounded-[var(--radius-sm)] px-2 py-0.5 text-[11px] font-semibold text-white ${
                       isMarginAlert
                         ? "bg-[var(--color-destructive)]"
                         : "bg-[var(--color-primary)]"
@@ -219,7 +219,7 @@ export function PagePreviewModal({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[44px] rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-3.5 py-1.5 font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] sm:min-h-[34px]"
+            className="min-h-[44px] rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-4 py-2 font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] lg:min-h-[34px]"
           >
             Tutup
           </button>

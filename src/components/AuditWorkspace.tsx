@@ -138,7 +138,7 @@ type MobileAuditTab = "dokumen" | "bukti" | "keputusan";
 
 const CANONICAL_TOOL_SET = new Set<string>(PIPELINE_STEPS.map((s) => s.toolName));
 
-const SAMPLE_CHIP_LABELS = ["Skripsi 42 hal.", "Laporan A4/F4", "Order Kilat"] as const;
+const SAMPLE_CHIP_LABELS = ["Skripsi 36 hal.", "Laporan A4/F4", "Order Kilat"] as const;
 
 function getRiskRowStyle(severity: RiskItem["severity"]) {
   switch (severity) {
@@ -270,7 +270,7 @@ function HitlToggleSwitch({
       />
       <span
         aria-hidden="true"
-        className="h-5 w-9 rounded-full bg-[var(--color-border)] transition-colors peer-checked:bg-[var(--color-primary)] peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--color-primary)] peer-disabled:opacity-60"
+        className="h-5 w-9 rounded-full bg-[var(--color-input-border)] transition-colors peer-checked:bg-[var(--color-primary)] peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--color-primary)] peer-disabled:opacity-60"
       />
       <span
         aria-hidden="true"
@@ -598,7 +598,7 @@ export function AuditWorkspace({
       ? 2
       : 3;
 
-  const renderSampleChips = (compact = false) => (
+  const renderSampleChips = () => (
     <div className="flex flex-wrap items-center gap-2">
       <span className="text-xs font-medium text-[var(--color-muted-foreground)]">
         Coba sampel:
@@ -613,12 +613,10 @@ export function AuditWorkspace({
             type="button"
             disabled={isBusyLoading}
             onClick={() => onRunScenario(scenario)}
-            className={`inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border px-2.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-              compact ? "min-h-[40px] py-1.5" : "min-h-[36px] py-1.5 sm:min-h-[32px]"
-            } ${
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-[var(--radius-sm)] border px-3 py-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 lg:min-h-[36px] ${
               isSelected
                 ? "border-[var(--color-primary)] bg-[var(--color-primary-soft)] text-[var(--color-primary)]"
-                : "border-[var(--color-border)] bg-[var(--color-muted)] text-[var(--color-foreground)] hover:border-[var(--color-primary)] hover:bg-[var(--color-primary-soft)]"
+                : "border-[var(--color-input-border)] bg-[var(--color-muted)] text-[var(--color-foreground)] hover:border-[var(--color-primary)] hover:bg-[var(--color-primary-soft)]"
             }`}
           >
             {isLoadingThis && (
@@ -655,17 +653,17 @@ export function AuditWorkspace({
       >
         <div className="flex items-center justify-between gap-1 border-b border-[var(--color-border)] bg-[var(--color-background)] px-2 py-1">
           <span
-            className={`truncate rounded-[var(--radius-sm)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${badge.cls}`}
+            className={`truncate rounded-[var(--radius-sm)] px-2 py-0.5 text-[11px] font-semibold tabular-nums ${badge.cls}`}
           >
             {badge.label}
           </span>
-          <span className="shrink-0 text-[10px] font-medium text-[var(--color-muted-foreground)]">
+          <span className="shrink-0 text-[11px] font-medium text-[var(--color-muted-foreground)]">
             {page.paperSize}
           </span>
         </div>
 
         <div
-          className={`relative flex w-full items-center justify-center overflow-hidden bg-[var(--color-muted)]/60 p-1.5 ${
+          className={`relative flex w-full items-center justify-center overflow-hidden bg-[var(--color-muted)]/60 p-2 ${
             compact ? "aspect-[210/250]" : "aspect-[210/270]"
           }`}
         >
@@ -692,7 +690,7 @@ export function AuditWorkspace({
                     borderLeft: "2px dashed var(--color-destructive)",
                   }}
                 >
-                  <span className="mono absolute top-1 left-0.5 rounded-[var(--radius-sm)] bg-[var(--color-destructive)] px-1 py-0 text-[9px] font-bold leading-tight text-white">
+                  <span className="mono absolute top-1 left-1 rounded-[var(--radius-sm)] bg-[var(--color-destructive)] px-1 py-0 text-[11px] font-bold leading-tight text-white">
                     15mm
                   </span>
                 </div>
@@ -714,7 +712,7 @@ export function AuditWorkspace({
                   }}
                 />
               )}
-              <div className="space-y-1.5 pt-2">
+              <div className="space-y-2 pt-2">
                 <div
                   className={`h-1.5 rounded-[1px] ${
                     isMarginAlert
@@ -738,7 +736,7 @@ export function AuditWorkspace({
                 />
                 <div className="ml-2 h-1.5 w-4/5 rounded-[1px] bg-[var(--color-muted)]" />
               </div>
-              <div className="text-center text-[10px] text-[var(--color-muted-foreground)] tabular-nums">
+              <div className="text-center text-[11px] text-[var(--color-muted-foreground)] tabular-nums">
                 {page.leftMarginMm.toFixed(1)} mm
               </div>
             </div>
@@ -749,7 +747,7 @@ export function AuditWorkspace({
           <span className="font-semibold text-[var(--color-foreground)]">
             Hal. {page.pageNumber}
           </span>
-          <span className="text-[10px] text-[var(--color-muted-foreground)] group-hover:text-[var(--color-primary)]">
+          <span className="text-[11px] text-[var(--color-muted-foreground)] group-hover:text-[var(--color-primary)]">
             {(page.colorRatio * 100).toFixed(1)}% warna
           </span>
         </div>
@@ -842,7 +840,7 @@ export function AuditWorkspace({
             <button
               type="button"
               onClick={() => onTraceDrawerOpenChange(true)}
-              className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-background)] px-2.5 py-1 text-xs font-medium text-[var(--color-foreground)] transition-colors hover:border-[var(--color-primary)] hover:bg-[var(--color-primary-soft)] hover:text-[var(--color-primary)] tabular-nums sm:min-h-[32px] sm:px-3"
+              className="inline-flex min-h-[44px] shrink-0 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-background)] px-3 py-1 text-xs font-medium text-[var(--color-foreground)] transition-colors hover:border-[var(--color-primary)] hover:bg-[var(--color-primary-soft)] hover:text-[var(--color-primary)] tabular-nums lg:min-h-[36px]"
             >
               <Terminal aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--color-primary)]" />
               <span className="sm:hidden">
@@ -862,11 +860,11 @@ export function AuditWorkspace({
           <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
             {/* Kartu Kiri (8 cols) */}
             <section className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] p-5 sm:p-7 lg:col-span-8">
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <h1 className="text-xl font-bold tracking-tight text-[var(--color-foreground)] sm:text-2xl">
                   Periksa file PDF sebelum dicetak
                 </h1>
-                <p className="text-sm text-[var(--color-muted-foreground)]">
+                <p className="max-w-[65ch] text-sm text-[var(--color-muted-foreground)]">
                   Cek ukuran kertas, batas margin jilid, dan pemisahan warna sebelum masuk ke mesin.
                 </p>
               </div>
@@ -902,7 +900,7 @@ export function AuditWorkspace({
                     disabled={isBusyLoading}
                     aria-describedby={dragError ? "pdf-upload-error" : undefined}
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex min-h-[44px] items-center font-semibold text-[var(--color-primary)] underline underline-offset-2 transition-colors hover:text-[var(--color-primary-hover)] disabled:opacity-50 sm:min-h-0"
+                    className="inline-flex min-h-[44px] items-center font-semibold text-[var(--color-primary)] underline underline-offset-2 transition-colors hover:text-[var(--color-primary-hover)] disabled:opacity-50 lg:min-h-[28px]"
                   >
                     pilih file dari komputer
                   </button>{" "}
@@ -933,14 +931,12 @@ export function AuditWorkspace({
                     {inspectProgress && inspectProgress.total > 0 && (
                       <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--color-muted)]">
                         <div
-                          className="h-full bg-[var(--color-primary)] transition-all duration-150"
+                          className="h-full w-full origin-left bg-[var(--color-primary)] transition-transform duration-150"
                           style={{
-                            width: `${Math.min(
-                              100,
-                              Math.round(
-                                (inspectProgress.done / inspectProgress.total) * 100,
-                              ),
-                            )}%`,
+                            transform: `scaleX(${Math.min(
+                              1,
+                              Math.max(0, inspectProgress.done / inspectProgress.total),
+                            )})`,
                           }}
                         />
                       </div>
@@ -962,7 +958,7 @@ export function AuditWorkspace({
                         >
                           {activeInspection.fileName}
                         </div>
-                        <div className="mt-0.5 text-[11px] text-[var(--color-muted-foreground)] tabular-nums">
+                        <div className="mt-1 text-xs text-[var(--color-muted-foreground)] tabular-nums">
                           {activeInspection.pageCount} halaman ·{" "}
                           {activeInspection.paperSizes.join(" + ")}
                           {activeInspection.fileSizeBytes > 0
@@ -975,7 +971,7 @@ export function AuditWorkspace({
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="min-h-[36px] shrink-0 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-background)] px-2.5 py-1 text-[11px] font-semibold text-[var(--color-secondary)] hover:bg-[var(--color-muted)] sm:min-h-[28px]"
+                      className="min-h-[44px] shrink-0 rounded-[var(--radius-sm)] border border-[var(--color-input-border)] bg-[var(--color-background)] px-3 py-1 text-xs font-semibold text-[var(--color-secondary)] hover:bg-[var(--color-muted)] lg:min-h-[32px]"
                     >
                       Ganti
                     </button>
@@ -988,7 +984,7 @@ export function AuditWorkspace({
                   className="pointer-events-none absolute inset-x-0 bottom-0 h-10 border-t border-[var(--color-border)] bg-[var(--color-card)]"
                 >
                   <div
-                    className="absolute inset-y-0 left-0 bg-[var(--color-destructive-soft)]/70"
+                    className="absolute inset-y-0 left-0 bg-[var(--color-destructive-soft)]"
                     style={{ width: "14%" }}
                   />
                   <div
@@ -998,13 +994,17 @@ export function AuditWorkspace({
                       borderLeft: "2px dashed var(--color-destructive)",
                     }}
                   >
-                    <span className="mono ml-2 whitespace-nowrap rounded-[var(--radius-sm)] bg-[var(--color-destructive)] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                    <span className="mono ml-2 whitespace-nowrap rounded-[var(--radius-sm)] bg-[var(--color-destructive)] px-2 py-0.5 text-[11px] font-semibold text-white">
                       15 mm
                     </span>
                   </div>
-                  <div className="mono flex h-full items-end justify-between px-3 pb-1.5 text-[10px] text-[var(--color-muted-foreground)]">
-                    <span>0 mm</span>
-                    <span>210 mm</span>
+                  <div className="mono flex h-full items-end justify-between px-3 pb-1 text-[11px]">
+                    <span className="relative z-10 font-semibold text-[var(--color-destructive-ink)]">
+                      0 mm
+                    </span>
+                    <span className="relative z-10 font-medium text-[var(--color-muted-foreground)]">
+                      210 mm
+                    </span>
                   </div>
                 </div>
               </div>
@@ -1018,13 +1018,13 @@ export function AuditWorkspace({
                 <h2 className="text-base font-bold text-[var(--color-foreground)]">
                   Pengaturan cetak inti
                 </h2>
-                <p className="mt-0.5 text-xs text-[var(--color-muted-foreground)]">
+                <p className="mt-1 max-w-[65ch] text-xs text-[var(--color-muted-foreground)]">
                   Atur jilid, prioritas, dan target ambil sebelum pemeriksaan.
                 </p>
               </div>
 
-              <div className="space-y-3.5">
-                <div className={`grid gap-3 ${showCoverColor ? "grid-cols-2" : "grid-cols-1"}`}>
+              <div className="space-y-4">
+                <div className={`grid grid-cols-1 gap-3 ${showCoverColor ? "sm:grid-cols-2" : ""}`}>
                   <label htmlFor="binding-type" className="block">
                     <span className="text-xs font-semibold text-[var(--color-secondary)]">
                       Layanan jilid
@@ -1047,7 +1047,7 @@ export function AuditWorkspace({
                             : "NONE",
                         });
                       }}
-                      className="mt-1.5 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] sm:min-h-[38px] sm:text-sm"
+                      className="mt-1.5 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] sm:min-h-[38px] sm:text-sm"
                     >
                       {(Object.keys(BINDING_LABELS) as BindingType[]).map((key) => (
                         <option key={key} value={key}>
@@ -1069,7 +1069,7 @@ export function AuditWorkspace({
                         onChange={(e) =>
                           onFormChange({ ...form, coverColor: e.target.value as CoverColor })
                         }
-                        className="mt-1.5 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] sm:min-h-[38px] sm:text-sm"
+                        className="mt-1.5 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] sm:min-h-[38px] sm:text-sm"
                       >
                         <option value="BIRU">Biru</option>
                         <option value="MERAH">Merah</option>
@@ -1187,7 +1187,7 @@ export function AuditWorkspace({
                             });
                           }
                         }}
-                        className="min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] py-2 pr-16 pl-3 text-base font-medium text-[var(--color-foreground)] tabular-nums sm:min-h-[38px] sm:text-sm"
+                        className="min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] py-2 pr-16 pl-3 text-base font-medium text-[var(--color-foreground)] tabular-nums sm:min-h-[38px] sm:text-sm"
                       />
                       <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs font-medium text-[var(--color-muted-foreground)]">
                         menit
@@ -1196,7 +1196,7 @@ export function AuditWorkspace({
                   </label>
                   <p
                     id="deadline-hint"
-                    className={`mt-1 text-[11px] tabular-nums ${
+                    className={`mt-1 text-xs tabular-nums ${
                       deadlineHint
                         ? "font-medium text-[var(--color-accent-ink)]"
                         : "text-[var(--color-muted-foreground)]"
@@ -1215,9 +1215,9 @@ export function AuditWorkspace({
                       className="h-4 w-4 shrink-0 text-[var(--color-muted-foreground)] transition-transform group-open:rotate-180"
                     />
                   </summary>
-                  <div className="space-y-3 border-t border-[var(--color-border)] bg-[var(--color-card)] p-3 rounded-b-[var(--radius-md)]">
+                  <div className="space-y-3 rounded-b-[var(--radius-md)] border-t border-[var(--color-border)] bg-[var(--color-card)] p-3">
                     <label htmlFor="customer-name" className="block">
-                      <span className="text-[11px] font-semibold text-[var(--color-secondary)]">
+                      <span className="text-xs font-semibold text-[var(--color-secondary)]">
                         Nama pelanggan (opsional)
                       </span>
                       <input
@@ -1230,12 +1230,12 @@ export function AuditWorkspace({
                           onFormChange({ ...form, customerName: e.target.value })
                         }
                         placeholder="Nama pelanggan"
-                        className="mt-1 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-2.5 py-1.5 text-base text-[var(--color-foreground)] sm:min-h-[34px] sm:text-xs"
+                        className="mt-1 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] lg:min-h-[36px] lg:text-xs"
                       />
                     </label>
 
                     <label htmlFor="customer-phone" className="block">
-                      <span className="text-[11px] font-semibold text-[var(--color-secondary)]">
+                      <span className="text-xs font-semibold text-[var(--color-secondary)]">
                         No. WA (opsional)
                       </span>
                       <input
@@ -1249,12 +1249,12 @@ export function AuditWorkspace({
                           onFormChange({ ...form, customerPhone: e.target.value })
                         }
                         placeholder="08xx-xxxx-xxxx"
-                        className="mt-1 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-2.5 py-1.5 text-base text-[var(--color-foreground)] tabular-nums sm:min-h-[34px] sm:text-xs"
+                        className="mt-1 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] tabular-nums lg:min-h-[36px] lg:text-xs"
                       />
                     </label>
 
                     <label htmlFor="customer-note" className="block">
-                      <span className="text-[11px] font-semibold text-[var(--color-secondary)]">
+                      <span className="text-xs font-semibold text-[var(--color-secondary)]">
                         Catatan pelanggan (opsional)
                       </span>
                       <textarea
@@ -1266,14 +1266,14 @@ export function AuditWorkspace({
                           onFormChange({ ...form, customerNote: e.target.value })
                         }
                         placeholder="Contoh: Jilid soft cover biru, kalau ada link biru ubah ke BW saja."
-                        className="mt-1 w-full resize-none rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-2.5 py-2 text-base text-[var(--color-foreground)] sm:py-1.5 sm:text-xs"
+                        className="mt-1 w-full resize-none rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] lg:text-xs"
                       />
                     </label>
                   </div>
                 </details>
 
                 {/* Tray Status Antrean Hidup */}
-                <div className="rounded-[var(--radius-md)] bg-[var(--color-muted)] p-3.5 text-xs">
+                <div className="rounded-[var(--radius-md)] bg-[var(--color-muted)] p-4 text-xs">
                   <div className="flex items-center gap-2 font-semibold text-[var(--color-foreground)] tabular-nums">
                     <Clock
                       aria-hidden="true"
@@ -1287,7 +1287,7 @@ export function AuditWorkspace({
                       </span>
                     )}
                   </div>
-                  <p className="mt-1 text-[11px] text-[var(--color-muted-foreground)] tabular-nums">
+                  <p className="mt-1 text-xs text-[var(--color-muted-foreground)] tabular-nums">
                     Printer BW: {liveQueueSummary.bwCount} job · Printer Warna:{" "}
                     {liveQueueSummary.colorCount} job
                   </p>
@@ -1317,13 +1317,9 @@ export function AuditWorkspace({
         </div>
       ) : (
         /* STATE AKTIF: SPLIT 2 KOLOM (55% / 45%) */
-        <div
-          className={`mx-auto max-w-[1440px] space-y-4 p-3 sm:p-6 ${
-            activeOrder.status === "AWAITING_APPROVAL" ? "pb-32 lg:pb-6" : "pb-8"
-          }`}
-        >
+        <div className="mx-auto max-w-[1440px] space-y-4 p-3 pb-6 sm:p-6">
           {/* Desktop Context Header */}
-          <div className="hidden flex-wrap items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] px-5 py-3.5 lg:flex">
+          <div className="hidden flex-wrap items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] px-5 py-4 lg:flex">
             <div className="flex min-w-0 items-center gap-3">
               <span className="mono shrink-0 rounded-[var(--radius-sm)] bg-[var(--color-primary-soft)] px-2 py-1 text-xs font-semibold text-[var(--color-primary)]">
                 {activeOrder.orderCode}
@@ -1338,20 +1334,20 @@ export function AuditWorkspace({
                 {coverSuffix}
               </h1>
               {effectiveIsRush && (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-destructive-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-destructive-ink)]">
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-destructive-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--color-destructive-ink)]">
                   <Clock aria-hidden="true" className="h-3 w-3" />
                   Kilat
                 </span>
               )}
             </div>
 
-            <div className="flex shrink-0 items-center gap-2.5">
+            <div className="flex shrink-0 items-center gap-3">
               {renderStatusPill(activeOrder.status)}
               <button
                 type="button"
                 onClick={onNewOrder}
                 disabled={isBusyLoading || isCommitting}
-                className="min-h-[34px] rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-3 py-1.5 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] disabled:opacity-50"
+                className="min-h-[36px] rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] disabled:opacity-50"
               >
                 Ganti dokumen
               </button>
@@ -1419,7 +1415,7 @@ export function AuditWorkspace({
                   type="button"
                   onClick={onNewOrder}
                   disabled={isBusyLoading || isCommitting}
-                  className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-3 py-2 text-xs font-semibold text-[var(--color-secondary)]"
+                  className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-xs font-semibold text-[var(--color-secondary)]"
                 >
                   Ganti dokumen
                 </button>
@@ -1427,7 +1423,7 @@ export function AuditWorkspace({
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   disabled={isBusyLoading}
-                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--color-primary)] px-3 py-2 text-xs font-semibold text-white"
+                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-[var(--radius-md)] bg-[var(--color-primary)] px-3 py-2 text-xs font-semibold text-white"
                 >
                   <Upload aria-hidden="true" className="h-3.5 w-3.5" />
                   Unggah PDF baru
@@ -1435,7 +1431,7 @@ export function AuditWorkspace({
               </div>
 
               <div className="border-t border-[var(--color-border)] pt-3">
-                {renderSampleChips(true)}
+                {renderSampleChips()}
               </div>
             </section>
           )}
@@ -1453,16 +1449,16 @@ export function AuditWorkspace({
                   <h2 className="text-sm font-bold text-[var(--color-foreground)]">
                     Meja bukti PDF
                   </h2>
-                  <p className="mt-0.5 text-xs text-[var(--color-muted-foreground)]">
+                  <p className="mt-1 max-w-[65ch] text-xs text-[var(--color-muted-foreground)]">
                     Garis merah putus-putus menandai batas aman jilid 15 mm. Klik halaman untuk memperbesar.
                   </p>
                 </div>
 
-                <div className="inline-flex rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-muted)] p-0.5 text-xs">
+                <div className="inline-flex rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-muted)] p-1 text-xs">
                   <button
                     type="button"
                     onClick={() => setPageFilter("flagged")}
-                    className={`min-h-[40px] rounded-[var(--radius-sm)] px-2.5 py-1 font-semibold tabular-nums transition-colors sm:min-h-[30px] ${
+                    className={`min-h-[44px] rounded-[var(--radius-sm)] px-3 py-1 font-semibold tabular-nums transition-colors lg:min-h-[32px] ${
                       pageFilter === "flagged"
                         ? "bg-[var(--color-card)] text-[var(--color-primary)]"
                         : "text-[var(--color-muted-foreground)]"
@@ -1473,7 +1469,7 @@ export function AuditWorkspace({
                   <button
                     type="button"
                     onClick={() => setPageFilter("all")}
-                    className={`min-h-[40px] rounded-[var(--radius-sm)] px-2.5 py-1 font-semibold tabular-nums transition-colors sm:min-h-[30px] ${
+                    className={`min-h-[44px] rounded-[var(--radius-sm)] px-3 py-1 font-semibold tabular-nums transition-colors lg:min-h-[32px] ${
                       pageFilter === "all"
                         ? "bg-[var(--color-card)] text-[var(--color-primary)]"
                         : "text-[var(--color-muted-foreground)]"
@@ -1555,7 +1551,7 @@ export function AuditWorkspace({
                   <button
                     type="button"
                     onClick={onNewOrder}
-                    className="min-h-[44px] shrink-0 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-background)] px-3 text-xs font-semibold text-[var(--color-secondary)]"
+                    className="min-h-[44px] shrink-0 rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-background)] px-3 text-xs font-semibold text-[var(--color-secondary)]"
                   >
                     Ganti
                   </button>
@@ -1603,7 +1599,7 @@ export function AuditWorkspace({
                     )}
                     <span>Stop-Before-Print</span>
                   </div>
-                  <span className="rounded-[var(--radius-sm)] bg-[var(--color-card)]/90 px-2 py-0.5 text-[11px] font-bold">
+                  <span className="rounded-[var(--radius-sm)] bg-[var(--color-card)]/90 px-2 py-0.5 text-xs font-bold">
                     {orderStatusLabel(activeOrder.status)}
                   </span>
                 </div>
@@ -1618,19 +1614,19 @@ export function AuditWorkspace({
                         return (
                           <div
                             key={risk.id}
-                            className={`flex items-start gap-2.5 rounded-[var(--radius-md)] border px-3 py-2.5 text-xs ${style.container}`}
+                            className={`flex items-start gap-2 rounded-[var(--radius-md)] border px-3 py-2 text-xs ${style.container}`}
                           >
                             <RiskIcon aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                             <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-1.5">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <span
-                                  className={`rounded-[var(--radius-sm)] px-1.5 py-0.5 text-[10px] font-bold ${style.badge}`}
+                                  className={`rounded-[var(--radius-sm)] px-2 py-0.5 text-xs font-bold ${style.badge}`}
                                 >
                                   {style.label}
                                 </span>
                                 <strong className="font-semibold">{risk.title}</strong>
                               </div>
-                              <p className="mt-0.5 text-[11px] leading-relaxed opacity-95">
+                              <p className="mt-1 text-xs leading-relaxed opacity-95">
                                 {risk.detail}
                               </p>
                             </div>
@@ -1702,7 +1698,7 @@ export function AuditWorkspace({
                               untuk halaman berisiko terpotong jilid
                             </span>
                           </span>
-                          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[var(--color-muted-foreground)]">
+                          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[var(--color-muted-foreground)]">
                             <Ruler aria-hidden="true" className="h-3 w-3" />
                             Aman jilid
                           </span>
@@ -1733,7 +1729,7 @@ export function AuditWorkspace({
                               Pisahkan baki kertas A4 dan F4 di tiket mesin
                             </span>
                           </span>
-                          <span className="shrink-0 text-[11px] font-medium text-[var(--color-muted-foreground)]">
+                          <span className="shrink-0 text-xs font-medium text-[var(--color-muted-foreground)]">
                             Cegah potong
                           </span>
                         </label>
@@ -1756,7 +1752,7 @@ export function AuditWorkspace({
                           <button
                             type="button"
                             onClick={onJumpToInventory}
-                            className="inline-flex min-h-[44px] shrink-0 items-center rounded-[var(--radius-sm)] border border-[var(--color-destructive-border)] bg-[var(--color-card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--color-destructive-ink)] hover:bg-[var(--color-destructive-soft)] sm:min-h-[30px]"
+                            className="inline-flex min-h-[44px] shrink-0 items-center rounded-[var(--radius-sm)] border border-[var(--color-destructive-border)] bg-[var(--color-card)] px-3 py-1 text-xs font-semibold text-[var(--color-destructive-ink)] hover:bg-[var(--color-destructive-soft)] lg:min-h-[36px]"
                           >
                             Buka Tab Stok
                           </button>
@@ -1776,7 +1772,7 @@ export function AuditWorkspace({
                         <button
                           type="button"
                           onClick={onJumpToQueue}
-                          className="min-h-[36px] text-[11px] font-semibold text-[var(--color-primary)] underline underline-offset-2 sm:min-h-0"
+                          className="inline-flex min-h-[44px] items-center text-xs font-semibold text-[var(--color-primary)] underline underline-offset-2 lg:min-h-[28px]"
                         >
                           Lihat di Antrean 3 Mesin
                         </button>
@@ -1799,7 +1795,7 @@ export function AuditWorkspace({
                           ))}
                         </ul>
                       ) : (
-                        <p className="text-[11px] text-[var(--color-destructive-ink-strong)]">
+                        <p className="text-xs text-[var(--color-destructive-ink-strong)]">
                           {rushConflict
                             ? "Order kilat menggeser antrean eksisting melewati deadline. Pilih keputusan operator sebelum lanjut."
                             : "Order ini ditandai prioritas kilat. Pastikan keputusan antrean sebelum mencetak."}
@@ -1854,7 +1850,7 @@ export function AuditWorkspace({
                               <strong className="block font-semibold text-[var(--color-foreground)]">
                                 {opt.label}
                               </strong>
-                              <span className="text-[11px] text-[var(--color-muted-foreground)]">
+                              <span className="text-xs text-[var(--color-muted-foreground)]">
                                 {opt.desc}
                               </span>
                             </span>
@@ -1866,7 +1862,7 @@ export function AuditWorkspace({
 
                   {/* Alasan Override Operator */}
                   <label htmlFor="hitl-override-reason" className="block">
-                    <span className="text-[11px] font-semibold text-[var(--color-secondary)]">
+                    <span className="text-xs font-semibold text-[var(--color-secondary)]">
                       Alasan override / catatan operator (opsional)
                     </span>
                     <input
@@ -1882,12 +1878,12 @@ export function AuditWorkspace({
                         })
                       }
                       placeholder="Dicatat di log keputusan operator..."
-                      className="mt-1 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-3 py-1.5 text-base text-[var(--color-foreground)] disabled:bg-[var(--color-background)] disabled:text-[var(--color-muted-foreground)] sm:min-h-[36px] sm:text-xs"
+                      className="mt-1 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] disabled:bg-[var(--color-background)] disabled:text-[var(--color-muted-foreground)] lg:min-h-[36px] lg:text-xs"
                     />
                   </label>
 
                   {/* Tray Ringkasan Harga, ETA & Split 3 Mesin */}
-                  <div className="space-y-3 rounded-[var(--radius-md)] bg-[var(--color-muted)] p-3.5">
+                  <div className="space-y-3 rounded-[var(--radius-md)] bg-[var(--color-muted)] p-4">
                     {currentEtaIso && (
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border)] pb-2.5 text-xs">
                         <span className="inline-flex items-center gap-1.5 text-[var(--color-secondary)]">
@@ -1914,7 +1910,7 @@ export function AuditWorkspace({
                                 {formatTimeWib(currentEtaIso)} WIB
                               </strong>
                               {etaDeltaMinutes !== 0 && (
-                                <span className="rounded-[var(--radius-sm)] bg-[var(--color-destructive-soft)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--color-destructive-ink)]">
+                                <span className="rounded-[var(--radius-sm)] bg-[var(--color-destructive-soft)] px-2 py-0.5 text-xs font-bold text-[var(--color-destructive-ink)]">
                                   {etaDeltaMinutes > 0
                                     ? `+${etaDeltaMinutes}`
                                     : etaDeltaMinutes}{" "}
@@ -1932,7 +1928,7 @@ export function AuditWorkspace({
                     )}
 
                     {liveSplit && (
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--color-secondary)]">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-secondary)]">
                         <span className="inline-flex items-center gap-1">
                           <Printer
                             aria-hidden="true"
@@ -1968,7 +1964,7 @@ export function AuditWorkspace({
                             <span className="text-xs text-[var(--color-muted-foreground)] line-through">
                               {formatRupiah(displayStandardTotal)}
                             </span>
-                            <span className="rounded-[var(--radius-sm)] bg-[var(--color-success-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--color-success-ink)]">
+                            <span className="rounded-[var(--radius-sm)] bg-[var(--color-success-soft)] px-2 py-0.5 text-xs font-bold text-[var(--color-success-ink)]">
                               Hemat {formatRupiah(displaySavings)}
                             </span>
                           </div>
@@ -1996,12 +1992,12 @@ export function AuditWorkspace({
 
                   {/* Desktop Action Buttons */}
                   {activeOrder.status === "AWAITING_APPROVAL" && (
-                    <div className="hidden items-center justify-end gap-2.5 pt-1 lg:flex">
+                    <div className="hidden items-center justify-end gap-3 pt-1 lg:flex">
                       <button
                         type="button"
                         disabled={isCommitting}
                         onClick={onHold}
-                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-3.5 py-2 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] disabled:opacity-50"
+                        className="inline-flex min-h-[40px] items-center gap-2 rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-4 py-2 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] disabled:opacity-50"
                       >
                         <MessageSquare aria-hidden="true" className="h-3.5 w-3.5" />
                         {isCommitting ? "Memproses..." : "Tahan & Kirim WA"}
@@ -2080,15 +2076,15 @@ export function AuditWorkspace({
           {/* Mobile Sticky Bottom Action Dock */}
           {activeOrder.status === "AWAITING_APPROVAL" && (
             <div
-              className="fixed inset-x-0 bottom-0 z-40 border-t border-[var(--color-border)] bg-[var(--color-card)] px-3 py-2.5 lg:hidden"
+              className="fixed inset-x-0 bottom-0 z-40 border-t border-[var(--color-border)] bg-[var(--color-card)] px-3 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] lg:hidden"
               style={{ boxShadow: "0 -4px 16px rgba(15, 23, 42, 0.08)" }}
             >
               <div className="mx-auto flex max-w-lg items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-[11px] text-[var(--color-muted-foreground)]">
+                  <div className="flex items-center gap-2 text-xs text-[var(--color-muted-foreground)]">
                     <span>Total</span>
                     {displaySavings > 0 && (
-                      <span className="rounded-[var(--radius-sm)] bg-[var(--color-success-soft)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--color-success-ink)] tabular-nums">
+                      <span className="rounded-[var(--radius-sm)] bg-[var(--color-success-soft)] px-2 py-0.5 text-xs font-bold text-[var(--color-success-ink)] tabular-nums">
                         Hemat {formatRupiah(displaySavings)}
                       </span>
                     )}
@@ -2103,7 +2099,7 @@ export function AuditWorkspace({
                     type="button"
                     disabled={isCommitting}
                     onClick={onHold}
-                    className="inline-flex h-12 items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-3 text-xs font-semibold text-[var(--color-secondary)] disabled:opacity-50"
+                    className="inline-flex h-12 items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 text-xs font-semibold text-[var(--color-secondary)] disabled:opacity-50"
                   >
                     Tahan WA
                   </button>

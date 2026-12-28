@@ -112,7 +112,7 @@ export function QueueBoard({
           <h1 className="text-lg font-bold tracking-tight text-[var(--color-foreground)]">
             Antrean 3 mesin
           </h1>
-          <p className="mt-0.5 text-xs text-[var(--color-muted-foreground)]">
+          <p className="mt-1 max-w-[65ch] text-xs text-[var(--color-muted-foreground)]">
             Penjadwalan berbasis dependensi: Meja Jilid mulai setelah sub-job Printer BW dan Printer Warna selesai.
           </p>
         </div>
@@ -269,7 +269,7 @@ export function QueueBoard({
                           </span>
                         )}
                         {showDuration && (
-                          <span className="shrink-0 text-[10px] font-medium text-white/85 tabular-nums">
+                          <span className="shrink-0 text-[11px] font-medium text-white/90 tabular-nums">
                             {job.estimatedMinutes}m
                           </span>
                         )}
@@ -304,7 +304,7 @@ export function QueueBoard({
                     <Icon aria-hidden="true" className={`h-4 w-4 shrink-0 ${col.accentClass}`} />
                     <span className="truncate">{col.title}</span>
                   </h2>
-                  <div className="mt-0.5 text-[11px] text-[var(--color-muted-foreground)] tabular-nums">
+                  <div className="mt-0.5 text-xs text-[var(--color-muted-foreground)] tabular-nums">
                     {col.speedNote}
                   </div>
                 </div>
@@ -313,14 +313,14 @@ export function QueueBoard({
                 </span>
               </div>
 
-              <div className="flex-1 space-y-2.5 p-3.5">
+              <div className="flex-1 space-y-3 p-4">
                 {jobs.length === 0 ? (
-                  <div className="space-y-2.5 rounded-[var(--radius-md)] border border-dashed border-[var(--color-border)] bg-[var(--color-background)] px-3 py-8 text-center text-xs text-[var(--color-muted-foreground)]">
+                  <div className="space-y-3 rounded-[var(--radius-md)] border border-dashed border-[var(--color-border)] bg-[var(--color-background)] px-3 py-8 text-center text-xs text-[var(--color-muted-foreground)]">
                     <p>Antrean {machineLabel(col.type)} sedang kosong.</p>
                     <button
                       type="button"
                       onClick={onOpenAudit}
-                      className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-3 py-1.5 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary-soft)] sm:min-h-[32px]"
+                      className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary-soft)] lg:min-h-[32px]"
                     >
                       Buka Meja Audit
                     </button>
@@ -333,30 +333,30 @@ export function QueueBoard({
                         key={job.id}
                         type="button"
                         onClick={() => onSelectOrder(job.orderId)}
-                        className={`min-h-[44px] w-full rounded-[var(--radius-md)] border p-3.5 text-left transition-colors sm:min-h-0 ${
+                        className={`min-h-[44px] w-full rounded-[var(--radius-md)] border p-4 text-left transition-colors lg:min-h-0 ${
                           job.isDelayed
                             ? "border-[var(--color-destructive-border)] bg-[var(--color-destructive-surface-subtle)] hover:bg-[var(--color-destructive-soft)]/50"
                             : "border-[var(--color-border)] bg-[var(--color-background)] hover:bg-[var(--color-muted)]/70"
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-1.5">
+                          <div className="flex min-w-0 items-center gap-2">
                             <span className="mono text-xs font-bold text-[var(--color-primary)]">
                               {job.orderCode ?? order?.orderCode ?? "-"}
                             </span>
                             {order?.isRush && (
-                              <span className="inline-flex items-center gap-0.5 rounded-[var(--radius-sm)] bg-[var(--color-destructive-soft)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--color-destructive-ink)]">
-                                <Clock aria-hidden="true" className="h-2.5 w-2.5" />
+                              <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-destructive-soft)] px-2 py-0.5 text-xs font-bold text-[var(--color-destructive-ink)]">
+                                <Clock aria-hidden="true" className="h-3 w-3" />
                                 Kilat
                               </span>
                             )}
                             {job.isDelayed && (
-                              <span className="inline-flex items-center rounded-[var(--radius-sm)] bg-[var(--color-destructive)] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                              <span className="inline-flex items-center rounded-[var(--radius-sm)] bg-[var(--color-destructive)] px-2 py-0.5 text-xs font-bold text-white">
                                 Telat
                               </span>
                             )}
                           </div>
-                          <span className="text-[11px] font-semibold text-[var(--color-secondary)] tabular-nums">
+                          <span className="text-xs font-semibold text-[var(--color-secondary)] tabular-nums">
                             {job.estimatedMinutes} menit
                           </span>
                         </div>
@@ -365,7 +365,7 @@ export function QueueBoard({
                           {job.customerName ?? order?.customerName ?? "Pelanggan sintetis"}
                         </div>
 
-                        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
                           <span className="rounded-[var(--radius-sm)] bg-[var(--color-card)] px-2 py-0.5 text-[var(--color-secondary)] border border-[var(--color-border)]">
                             Hal. <span className="mono font-medium">{job.pageRanges}</span>
                           </span>
@@ -374,7 +374,7 @@ export function QueueBoard({
                           </span>
                         </div>
 
-                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--color-border)] pt-2 text-[11px]">
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] pt-2 text-xs">
                           <span className="font-medium text-[var(--color-foreground)] tabular-nums">
                             {formatTimeWib(job.startAt)} - {formatTimeWib(job.endAt)} WIB
                           </span>
@@ -386,7 +386,7 @@ export function QueueBoard({
                         </div>
 
                         {order?.deadlineAt && (
-                          <div className="mt-1 text-[11px] text-[var(--color-muted-foreground)] tabular-nums">
+                          <div className="mt-1 text-xs text-[var(--color-muted-foreground)] tabular-nums">
                             Deadline: {formatTimeWib(order.deadlineAt)} WIB
                           </div>
                         )}

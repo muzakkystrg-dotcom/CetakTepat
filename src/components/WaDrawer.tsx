@@ -55,13 +55,13 @@ export function WaDrawer({ notification, onClose }: WaDrawerProps) {
             type="button"
             onClick={onClose}
             aria-label="Tutup panel WhatsApp"
-            className="grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] sm:min-h-[32px] sm:min-w-[32px]"
+            className="grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] lg:min-h-[32px] lg:min-w-[32px]"
           >
             <X aria-hidden="true" className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="space-y-2 border-b border-[var(--color-border)] bg-[var(--color-card)] px-5 py-3.5 text-xs">
+        <div className="space-y-2 border-b border-[var(--color-border)] bg-[var(--color-card)] px-4 py-3 text-xs">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[var(--color-muted-foreground)]">
               <User aria-hidden="true" className="h-3.5 w-3.5" />
@@ -138,11 +138,11 @@ export function WaDrawer({ notification, onClose }: WaDrawerProps) {
             </div>
           </div>
 
-          <div className="mt-4 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] p-3.5">
+          <div className="mt-4 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] p-4">
             <div className="text-xs font-semibold text-[var(--color-foreground)]">
               Detail log tersimpan
             </div>
-            <pre className="mt-2 overflow-x-auto rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-background)] p-2.5 mono text-[11px] text-[var(--color-secondary)]">
+            <pre className="mt-2 overflow-x-auto rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-background)] p-3 mono text-[11px] text-[var(--color-secondary)]">
               {JSON.stringify(
                 {
                   id: notification.id,
