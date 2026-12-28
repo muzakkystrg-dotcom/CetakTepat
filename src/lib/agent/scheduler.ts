@@ -276,6 +276,14 @@ export function computeScheduleWithReplan(
   const newDeadlineMs = params.newOrderDeadlineAt
     ? Date.parse(params.newOrderDeadlineAt)
     : Number.NaN;
+  const markSelfDelayed = (plan: MachineSubJobPlan[]) => {
+    if (!Number.isFinite(newDeadlineMs)) return;
+    for (const sub of plan) {
+      sub.isDelayed = Date.parse(sub.endAt) > newDeadlineMs;
+    }
+  };
+  markSelfDelayed(regularResult.plan);
+
   const regularSelfDelay =
     Number.isFinite(newDeadlineMs) && regularResult.finishMs > newDeadlineMs
       ? Math.max(1, Math.ceil((regularResult.finishMs - newDeadlineMs) / MS_PER_MIN))
@@ -288,6 +296,7 @@ export function computeScheduleWithReplan(
         impactedOrders: [],
         hasConflict: false,
         estimatedFinishRegular: toIso(regularResult.finishMs),
+        ...(regularSelfDelay > 0 ? { regularSelfDelayMinutes: regularSelfDelay } : {}),
       },
       replannedExistingJobs: [],
       impactedOrderIds: new Set(),
@@ -309,6 +318,7 @@ export function computeScheduleWithReplan(
     rushBindTail,
     nowMs,
   );
+  markSelfDelayed(rushNew.plan);
 
   for (const sub of rushNew.plan) {
     const endMs = Date.parse(sub.endAt);
@@ -339,39 +349,28 @@ export function computeScheduleWithReplan(
     jobsByOrder.set(job.orderId, list);
   }
 
-  // H-4: Preserve existing rush priority and binding/creation order so parallel Color starts never jump ahead.
-  const bindStartByOrder = new Map<string, number>();
-  for (const job of activeJobs) {
-    if (job.machineType !== "BINDING_STATION") continue;
-    const startMs = Date.parse(job.startAt);
-    if (Number.isFinite(startMs)) {
-      bindStartByOrder.set(
-        job.orderId,
-        Math.min(bindStartByOrder.get(job.orderId) ?? Number.POSITIVE_INFINITY, startMs),
-      );
-    }
-  }
+  // H-2: Pure transitive total order (isRush DESC, firstStartMs ASC, createdAt ASC, orderId ASC).
   const queuedOrderIds = Array.from(jobsByOrder.keys()).sort((a, b) => {
     const metaA = orderMap.get(a);
     const metaB = orderMap.get(b);
     const rushDiff = (metaB?.isRush ? 1 : 0) - (metaA?.isRush ? 1 : 0);
     if (rushDiff !== 0) return rushDiff;
 
-    const bindA = bindStartByOrder.get(a);
-    const bindB = bindStartByOrder.get(b);
-    if (bindA !== undefined && bindB !== undefined && bindA !== bindB) {
-      return bindA - bindB;
+    const startA = orderOldBounds.get(a)?.firstStartMs ?? Number.POSITIVE_INFINITY;
+    const startB = orderOldBounds.get(b)?.firstStartMs ?? Number.POSITIVE_INFINITY;
+    if (startA !== startB) {
+      return startA - startB;
     }
 
-    const createdA = metaA?.createdAt ? Date.parse(metaA.createdAt) : Number.NaN;
-    const createdB = metaB?.createdAt ? Date.parse(metaB.createdAt) : Number.NaN;
-    if (Number.isFinite(createdA) && Number.isFinite(createdB) && createdA !== createdB) {
+    const parsedCreatedA = metaA?.createdAt ? Date.parse(metaA.createdAt) : Number.NaN;
+    const parsedCreatedB = metaB?.createdAt ? Date.parse(metaB.createdAt) : Number.NaN;
+    const createdA = Number.isFinite(parsedCreatedA) ? parsedCreatedA : Number.POSITIVE_INFINITY;
+    const createdB = Number.isFinite(parsedCreatedB) ? parsedCreatedB : Number.POSITIVE_INFINITY;
+    if (createdA !== createdB) {
       return createdA - createdB;
     }
 
-    const ba = orderOldBounds.get(a)?.firstStartMs ?? 0;
-    const bb = orderOldBounds.get(b)?.firstStartMs ?? 0;
-    return ba - bb;
+    return a.localeCompare(b);
   });
 
   const replannedExistingJobs: ReplannedMachineJob[] = [];
@@ -500,6 +499,7 @@ export function computeScheduleWithReplan(
       hasConflict: impactedOrders.length > 0 || rushSelfDelay > 0,
       estimatedFinishRegular: toIso(regularResult.finishMs),
       estimatedFinishRush: toIso(rushNew.finishMs),
+      ...(regularSelfDelay > 0 ? { regularSelfDelayMinutes: regularSelfDelay } : {}),
     },
     replannedExistingJobs,
     impactedOrderIds,

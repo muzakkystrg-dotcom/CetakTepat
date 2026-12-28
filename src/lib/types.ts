@@ -115,6 +115,7 @@ export interface ScheduleSimulation {
   hasConflict: boolean;
   estimatedFinishRegular: string;
   estimatedFinishRush?: string;
+  regularSelfDelayMinutes?: number;
 }
 
 export interface HitlDecisions {

@@ -41,6 +41,7 @@ import type {
   WaNotificationRecord,
 } from "../types";
 import { DEFAULT_WORKSPACE_ID } from "../workspace";
+import { normalizePdfInspection } from "../pdf/inspector";
 import { parseNoteWithGemini, stripMarkdown, summarizeAuditWithGemini } from "./gemini";
 import { simulateMachineSchedule } from "./scheduler";
 import {
@@ -359,7 +360,7 @@ export async function runAuditAgent(
   );
 
   const t2 = Date.now();
-  const safeInspection = stripThumbnails(input.inspection);
+  const safeInspection = normalizePdfInspection(stripThumbnails(input.inspection));
   const metrics = inspectPdfDocumentTool(safeInspection);
   pushTrace(
     "TOOL_CALL",
@@ -727,6 +728,8 @@ export async function holdOrder(
     );
   }
 
+  // H-1: Read revision before computeQueueVersion so any concurrent pricing/inventory/approve write triggers 409.
+  const currentRev = await getCurrentRevision(workspaceId);
   const effectiveExpected =
     options?.expectedQueueVersion ?? orderRow.auditQueueVersion ?? undefined;
   if (effectiveExpected) {
@@ -743,7 +746,7 @@ export async function holdOrder(
     }
   }
 
-  const [traceRows, pageRows, currentRev] = await Promise.all([
+  const [traceRows, pageRows] = await Promise.all([
     db
       .select()
       .from(agentTraces)
@@ -752,7 +755,6 @@ export async function holdOrder(
       .select()
       .from(orderPages)
       .where(and(eq(orderPages.orderId, orderId), eq(orderPages.workspaceId, workspaceId))),
-    getCurrentRevision(workspaceId),
   ]);
   const maxStep = traceRows.reduce((acc, t) => Math.max(acc, t.stepIndex), 0);
   const nowIso = new Date().toISOString();

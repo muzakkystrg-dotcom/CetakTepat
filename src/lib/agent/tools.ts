@@ -18,7 +18,7 @@ import {
 } from "@/db/schema";
 import { BINDING_LABELS, DEFAULT_PRICING, MARGIN_THRESHOLD_MM } from "../constants";
 import { formatRupiah } from "../format";
-import { classifyColorRatio } from "../pdf/inspector";
+import { classifyColorRatio, classifyPaperSize } from "../pdf/inspector";
 import { DEFAULT_WORKSPACE_ID } from "../workspace";
 import type {
   BindingType,
@@ -243,9 +243,10 @@ export function inspectPdfDocumentTool(
   let minMarginMm = Number.POSITIVE_INFINITY;
 
   for (const page of pages) {
-    sizeSet.add(page.paperSize);
-    if (page.paperSize === "A4") a4Pages += 1;
-    else if (page.paperSize === "F4") f4Pages += 1;
+    const effectivePaperSize = classifyPaperSize(page.widthMm, page.heightMm);
+    sizeSet.add(effectivePaperSize);
+    if (effectivePaperSize === "A4") a4Pages += 1;
+    else if (effectivePaperSize === "F4") f4Pages += 1;
     else otherPages += 1;
 
     // H-6: Recompute authoritative colorType & marginRisk from raw numeric metrics.
@@ -413,6 +414,14 @@ export function detectPrintRisks(
         detail: `Estimasi selesai tercepat (${rushFinishLabel}) tetap melewati target deadline order ini. Pertimbangkan menolak kilat atau menahan order untuk konfirmasi.`,
       });
     }
+  } else if ((schedule?.regularSelfDelayMinutes ?? 0) > 0) {
+    risks.push({
+      id: "risk-regular-deadline-delay",
+      severity: "WARNING",
+      code: "REGULAR_DEADLINE_DELAY",
+      title: `Estimasi selesai melewati target ambil (+${schedule!.regularSelfDelayMinutes} menit)`,
+      detail: `Estimasi selesai reguler (${formatWibTime(schedule!.estimatedFinishRegular)}) melewati target deadline order. Konfirmasi ulang ke pelanggan atau pertimbangkan penyesuaian jadwal.`,
+    });
   }
 
   const hasCriticalOrWarning = risks.some(
@@ -990,9 +999,14 @@ export async function commitOrderAndDispatch(
     }
   }
 
+  const orderDeadlineMs = Date.parse(orderRow.deadlineAt);
   for (const sub of selectedPlan) {
+    const isSubDelayed =
+      Number.isFinite(orderDeadlineMs) && Date.parse(sub.endAt) > orderDeadlineMs
+        ? 1
+        : 0;
     statements.push({
-      sql: `INSERT INTO machine_jobs (id, workspace_id, order_id, machine_type, page_ranges, paper_size, estimated_minutes, start_at, end_at, status, is_delayed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', 0)`,
+      sql: `INSERT INTO machine_jobs (id, workspace_id, order_id, machine_type, page_ranges, paper_size, estimated_minutes, start_at, end_at, status, is_delayed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?)`,
       params: [
         `job-${randomUUID().slice(0, 8)}`,
         workspaceId,
@@ -1003,6 +1017,7 @@ export async function commitOrderAndDispatch(
         sub.estimatedMinutes,
         sub.startAt,
         sub.endAt,
+        isSubDelayed,
       ],
     });
   }

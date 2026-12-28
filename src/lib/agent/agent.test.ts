@@ -26,10 +26,19 @@ import {
 } from "./tools";
 
 function makePage(overrides: Partial<PageInspection> & { pageNumber: number }): PageInspection {
+  const paperSize = overrides.paperSize ?? "A4";
+  const defaultDims =
+    paperSize === "F4"
+      ? { widthMm: 215, heightMm: 330 }
+      : paperSize === "LETTER"
+        ? { widthMm: 216, heightMm: 279 }
+        : paperSize === "OTHER"
+          ? { widthMm: 180, heightMm: 250 }
+          : { widthMm: 210, heightMm: 297 };
   return {
-    paperSize: "A4",
-    widthMm: 210,
-    heightMm: 297,
+    paperSize,
+    widthMm: defaultDims.widthMm,
+    heightMm: defaultDims.heightMm,
     colorType: "BW",
     colorRatio: 0,
     leftMarginMm: 22,
@@ -1559,4 +1568,139 @@ test("Final hardening H-1..H-6, M-1..M-3, L-2 regression suite", async () => {
     }),
   );
   assert.equal(wibRes.status, 200);
+});
+
+test("Delta audit ccba393: H-1, H-2, H-3, M-1 regression tests", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const { NextRequest } = await import("next/server");
+  const { resetDemoDatabase } = await import("../../db/seed");
+  const { runAuditAgent, approveOrder } = await import("./runner");
+  const { computeScheduleWithReplan, simulateMachineSchedule } = await import("./scheduler");
+  const { POST: postAudit } = await import("../../app/api/agent/audit/route");
+
+  // H-1: Source invariant confirms holdOrder reads getCurrentRevision before computeQueueVersion.
+  const runnerSrc = readFileSync(resolve(process.cwd(), "src/lib/agent/runner.ts"), "utf8");
+  const holdIdx = runnerSrc.indexOf("export async function holdOrder(");
+  assert.ok(holdIdx >= 0);
+  const holdBody = runnerSrc.slice(holdIdx);
+  const revReadIdx = holdBody.indexOf("getCurrentRevision(workspaceId)");
+  const qvReadIdx = holdBody.indexOf("computeQueueVersion(workspaceId)");
+  assert.ok(revReadIdx > 0 && qvReadIdx > 0 && revReadIdx < qvReadIdx);
+
+  // H-2: Pure transitive comparator yields identical order & hasConflict across all 6 permutations (including NONE binding).
+  const now = new Date("2026-12-28T05:00:00.000Z");
+  const at = (m: number) => new Date(now.getTime() + m * 60_000).toISOString();
+  const baseOrders = [
+    { id: "o-a", orderCode: "#CT-051", customerName: "A", deadlineAt: at(10), status: "APPROVED", isRush: false, createdAt: at(-30) },
+    { id: "o-b", orderCode: "#CT-052", customerName: "B", deadlineAt: at(18), status: "APPROVED", isRush: false, createdAt: at(-20) },
+    { id: "o-c", orderCode: "#CT-053", customerName: "C", deadlineAt: at(25), status: "APPROVED", isRush: false, createdAt: at(-10) },
+  ];
+  const baseJobs = [
+    { id: "j-a-bw", orderId: "o-a", machineType: "BW_PRINTER" as const, pageRanges: "1-20", paperSize: "A4", estimatedMinutes: 5, startAt: at(0), endAt: at(5), status: "QUEUED", isDelayed: false },
+    { id: "j-b-bw", orderId: "o-b", machineType: "BW_PRINTER" as const, pageRanges: "1-20", paperSize: "A4", estimatedMinutes: 5, startAt: at(5), endAt: at(10), status: "QUEUED", isDelayed: false },
+    { id: "j-b-bind", orderId: "o-b", machineType: "BINDING_STATION" as const, pageRanges: "1-20", paperSize: "A4", estimatedMinutes: 8, startAt: at(10), endAt: at(18), status: "QUEUED", isDelayed: false },
+    { id: "j-c-bw", orderId: "o-c", machineType: "BW_PRINTER" as const, pageRanges: "1-20", paperSize: "A4", estimatedMinutes: 5, startAt: at(10), endAt: at(15), status: "QUEUED", isDelayed: false },
+    { id: "j-c-bind", orderId: "o-c", machineType: "BINDING_STATION" as const, pageRanges: "1-20", paperSize: "A4", estimatedMinutes: 6, startAt: at(18), endAt: at(24), status: "QUEUED", isDelayed: false },
+  ];
+  const perms = [
+    [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0],
+  ];
+  const signatures = perms.map((perm) => {
+    const res = computeScheduleWithReplan({
+      inspection: makeInspection([makePage({ pageNumber: 1 })]),
+      bindingType: "LAKBAN",
+      isRush: true,
+      existingOrders: perm.map((idx) => baseOrders[idx]),
+      existingJobs: [...baseJobs].reverse(),
+      now,
+      newOrderDeadlineAt: at(60),
+    });
+    return JSON.stringify({
+      hasConflict: res.simulation.hasConflict,
+      ids: res.replannedExistingJobs.map((j) => `${j.id}:${j.startAt}`),
+    });
+  });
+  assert.equal(new Set(signatures).size, 1);
+
+  // H-3: API rejects spoofed paperSize & duplicate paperSizes; direct runAuditAgent normalizes F4 authoritatively.
+  const ws = "ws-delta01";
+  await resetDemoDatabase(ws);
+  const f4Spoofed = makeInspection([
+    makePage({ pageNumber: 1, widthMm: 215, heightMm: 330, paperSize: "A4" }),
+  ]);
+  f4Spoofed.paperSizes = ["A4", "A4"];
+  const spoofRes = await postAudit(
+    new NextRequest("http://localhost/api/agent/audit", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({
+        inspection: f4Spoofed,
+        customerName: "Spoof",
+        customerPhone: "0812-3001",
+        bindingType: "NONE",
+        coverColor: "NONE",
+        isRush: false,
+      }),
+    }),
+  );
+  assert.equal(spoofRes.status, 400);
+
+  const directNorm = await runAuditAgent(
+    {
+      inspection: makeInspection([
+        makePage({ pageNumber: 1, widthMm: 215, heightMm: 330, paperSize: "A4" }),
+        makePage({ pageNumber: 2, widthMm: 215, heightMm: 330, paperSize: "A4" }),
+      ]),
+      customerName: "Direct F4",
+      customerPhone: "0812-3002",
+      bindingType: "NONE",
+      coverColor: "NONE",
+      isRush: false,
+      deadlineMinutesFromNow: 60,
+    },
+    ws,
+  );
+  assert.equal(directNorm.order.quoteStandard, 700); // 2 * BW_F4 (350)
+  assert.equal(directNorm.order.pages[0].paperSize, "F4");
+
+  // M-1: Regular self-delay emits WARNING (not ALL_CLEAR) and commitOrderAndDispatch persists is_delayed = 1.
+  const regLate = simulateMachineSchedule({
+    inspection: makeInspection([makePage({ pageNumber: 1 })]),
+    bindingType: "HARD_COVER",
+    isRush: false,
+    existingOrders: [],
+    existingJobs: [],
+    now,
+    newOrderDeadlineAt: at(5),
+  });
+  assert.equal(regLate.hasConflict, false);
+  assert.ok((regLate.regularSelfDelayMinutes ?? 0) > 0);
+  const regRisks = detectPrintRisks(makeInspection([makePage({ pageNumber: 1 })]), "HARD_COVER", [], regLate);
+  assert.ok(regRisks.some((r) => r.code === "REGULAR_DEADLINE_DELAY" && r.severity === "WARNING"));
+  assert.ok(!regRisks.some((r) => r.code === "ALL_CLEAR"));
+
+  const lateRegularAudit = await runAuditAgent(
+    {
+      inspection: makeInspection([makePage({ pageNumber: 1 })]),
+      customerName: "Late Reg",
+      customerPhone: "0812-3003",
+      bindingType: "HARD_COVER",
+      coverColor: "BIRU",
+      isRush: false,
+      deadlineAt: new Date(Date.now() + 2 * 60_000).toISOString(),
+    },
+    ws,
+  );
+  const committedLate = await approveOrder(
+    lateRegularAudit.order.id,
+    {
+      convertAccidentalColorToBw: false,
+      autoScaleNarrowMargin: false,
+      splitPaperTrays: false,
+      rushDecision: null,
+    },
+    { workspaceId: ws, expectedQueueVersion: lateRegularAudit.queueVersion },
+  );
+  assert.ok(committedLate.order.machineJobs.some((j) => j.isDelayed === true));
 });

@@ -43,7 +43,7 @@ export const pdfInspectionSchema = z
     fileName: z.string().trim().min(1).max(260),
     fileSizeBytes: z.number().int().min(0).max(MAX_UPLOAD_BYTES),
     pageCount: z.number().int().min(1).max(MAX_UPLOAD_PAGES),
-    paperSizes: z.array(PAPER_SIZE_SCHEMA).min(1),
+    paperSizes: z.array(PAPER_SIZE_SCHEMA).min(1).max(4),
     hasMixedPaperSizes: z.boolean(),
     bwPages: z.number().int().min(0),
     accidentalColorPages: z.number().int().min(0),
@@ -84,7 +84,24 @@ export const pdfInspectionSchema = z
         });
       }
       seenPages.add(page.pageNumber);
-      distinctPaperSizes.add(page.paperSize);
+
+      const expectedPaperSize = classifyPaperSize(page.widthMm, page.heightMm);
+      if (page.paperSize !== expectedPaperSize) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["pages", i, "paperSize"],
+          message: `paperSize halaman ${page.pageNumber} harus ${expectedPaperSize} untuk dimensi ${page.widthMm}x${page.heightMm} mm.`,
+        });
+      }
+      distinctPaperSizes.add(expectedPaperSize);
+
+      if (page.leftMarginMm > page.widthMm) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["pages", i, "leftMarginMm"],
+          message: `leftMarginMm halaman ${page.pageNumber} (${page.leftMarginMm}) tidak boleh melebihi widthMm (${page.widthMm}).`,
+        });
+      }
 
       const expectedMarginRisk = page.leftMarginMm < MARGIN_THRESHOLD_MM;
       if (page.marginRisk !== expectedMarginRisk) {
@@ -165,6 +182,14 @@ export const pdfInspectionSchema = z
     }
 
     const uniquePaperSizes = new Set(val.paperSizes);
+    const hasDuplicatePaperSizes = val.paperSizes.length !== uniquePaperSizes.size;
+    if (hasDuplicatePaperSizes) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["paperSizes"],
+        message: "paperSizes tidak boleh mengandung duplikat.",
+      });
+    }
     const paperSetMatches =
       uniquePaperSizes.size === distinctPaperSizes.size &&
       Array.from(distinctPaperSizes).every((s) => uniquePaperSizes.has(s));
@@ -281,8 +306,62 @@ export function applyAffineTransform(
   ];
 }
 
+export function normalizePdfInspection(
+  inspection: PdfInspectionResult,
+): PdfInspectionResult {
+  const paperSizeSet = new Set<PaperSize>();
+  const marginRiskPages: number[] = [];
+  let bwPages = 0;
+  let accidentalColorPages = 0;
+  let fullColorPages = 0;
+
+  const pages: PageInspection[] = inspection.pages.map((page) => {
+    const paperSize = classifyPaperSize(page.widthMm, page.heightMm);
+    const colorType = classifyColorRatio(page.colorRatio);
+    const leftMarginMm = Math.min(page.widthMm, Math.max(0, page.leftMarginMm));
+    const marginRisk = leftMarginMm < MARGIN_THRESHOLD_MM;
+
+    paperSizeSet.add(paperSize);
+    if (colorType === "BW") bwPages++;
+    else if (colorType === "ACCIDENTAL_COLOR") accidentalColorPages++;
+    else fullColorPages++;
+    if (marginRisk) marginRiskPages.push(page.pageNumber);
+
+    return {
+      ...page,
+      paperSize,
+      colorType,
+      leftMarginMm,
+      marginRisk,
+    };
+  });
+
+  marginRiskPages.sort((a, b) => a - b);
+  const paperSizes = Array.from(paperSizeSet).sort(
+    (a, b) => PAPER_SIZE_ORDER[a] - PAPER_SIZE_ORDER[b],
+  );
+
+  return {
+    ...inspection,
+    pageCount: pages.length > 0 ? pages.length : inspection.pageCount,
+    paperSizes: paperSizes.length > 0 ? paperSizes : inspection.paperSizes,
+    hasMixedPaperSizes: paperSizes.length > 1,
+    bwPages,
+    accidentalColorPages,
+    fullColorPages,
+    marginRiskPages,
+    pages,
+  };
+}
+
 export function computeMinLeftMarginMm(
-  items: Array<{ str: string; transform: number[]; width?: number; height?: number }>,
+  items: Array<{
+    str: string;
+    transform: number[];
+    width?: number;
+    height?: number;
+    dir?: string;
+  }>,
   fallbackWidthMm: number = PAPER_DIMENSIONS_MM.A4.width,
   viewportTransform?: readonly number[],
 ): number {
@@ -301,8 +380,8 @@ export function computeMinLeftMarginMm(
       continue;
     }
 
-    // Evaluate all 4 text-box corners in page user space, then apply the full un-normalized viewportTransform
-    // so both /UserUnit scaling and oblique/135deg rotation preserve the true visual left edge.
+    // Evaluate all text-box corners including descender offset (-0.25 * h) and vertical writing mode (ttb),
+    // then apply full un-normalized viewportTransform for /UserUnit and rotations.
     const lenX = Math.hypot(a, b);
     const lenY = Math.hypot(c, d);
     const ux = lenX > 1e-6 ? a / lenX : 1;
@@ -318,13 +397,24 @@ export function computeMinLeftMarginMm(
       typeof item.height === "number" && Number.isFinite(item.height) && item.height >= 0
         ? item.height
         : lenY;
+    const desc = 0.25 * h;
 
-    const corners: Array<[number, number]> = [
-      [e, f],
-      [e + ux * w, f + uy * w],
-      [e + vx * h, f + vy * h],
-      [e + ux * w + vx * h, f + uy * w + vy * h],
-    ];
+    const corners: Array<[number, number]> =
+      item.dir === "ttb"
+        ? [
+            [e - ux * (0.5 * w) + vx * desc, f - uy * (0.5 * w) + vy * desc],
+            [e + ux * w + vx * desc, f + uy * w + vy * desc],
+            [e - ux * (0.5 * w) - vx * h, f - uy * (0.5 * w) - vy * h],
+            [e + ux * w - vx * h, f + uy * w - vy * h],
+          ]
+        : [
+            [e, f],
+            [e + ux * w, f + uy * w],
+            [e + vx * h, f + vy * h],
+            [e + ux * w + vx * h, f + uy * w + vy * h],
+            [e - vx * desc, f - vy * desc],
+            [e + ux * w - vx * desc, f + uy * w - vy * desc],
+          ];
 
     const hasViewport = Boolean(
       viewportTransform &&
@@ -449,9 +539,27 @@ async function toBytesCopy(
 }
 
 function getTextItems(
-  items: Array<{ str?: string; transform?: number[]; width?: number; height?: number }>,
-): Array<{ str: string; transform: number[]; width?: number; height?: number }> {
-  const out: Array<{ str: string; transform: number[]; width?: number; height?: number }> = [];
+  items: Array<{
+    str?: string;
+    transform?: number[];
+    width?: number;
+    height?: number;
+    dir?: string;
+  }>,
+): Array<{
+  str: string;
+  transform: number[];
+  width?: number;
+  height?: number;
+  dir?: string;
+}> {
+  const out: Array<{
+    str: string;
+    transform: number[];
+    width?: number;
+    height?: number;
+    dir?: string;
+  }> = [];
   for (const item of items) {
     if (typeof item.str === "string" && Array.isArray(item.transform)) {
       out.push({
@@ -459,6 +567,7 @@ function getTextItems(
         transform: item.transform,
         ...(typeof item.width === "number" ? { width: item.width } : {}),
         ...(typeof item.height === "number" ? { height: item.height } : {}),
+        ...(typeof item.dir === "string" ? { dir: item.dir } : {}),
       });
     }
   }
@@ -572,19 +681,30 @@ export async function inspectPdfInBrowser(
           transform?: number[];
           width?: number;
           height?: number;
+          dir?: string;
         }>,
       );
       const hasVisibleText = textItems.some(
         (item) => item.str.trim().length > 0 && item.transform.length >= 6,
       );
+      const rgbaMarginMm = computeMinLeftMarginFromRgba(
+        imageData.data,
+        targetWidth,
+        targetHeight,
+        widthMm,
+      );
       const leftMarginMm = hasVisibleText
-        ? computeMinLeftMarginMm(textItems, widthMm, viewport1.transform)
-        : (computeMinLeftMarginFromRgba(
-            imageData.data,
-            targetWidth,
-            targetHeight,
-            widthMm,
-          ) ?? widthMm);
+        ? (() => {
+            const textMarginMm = computeMinLeftMarginMm(
+              textItems,
+              widthMm,
+              viewport1.transform,
+            );
+            return rgbaMarginMm !== null
+              ? Math.min(textMarginMm, rgbaMarginMm)
+              : textMarginMm;
+          })()
+        : (rgbaMarginMm ?? widthMm);
       const marginRisk = leftMarginMm < MARGIN_THRESHOLD_MM;
       if (marginRisk) {
         marginRiskPages.push(pageNumber);

@@ -248,8 +248,11 @@ export function CetakTepatApp() {
 
     const handlePopState = () => {
       const next = new URLSearchParams(window.location.search);
-      setActiveTab(parseTabParam(next.get("tab")));
-      setActiveOrderId(next.get("order"));
+      const nextTab = parseTabParam(next.get("tab"));
+      setActiveTab(nextTab);
+      if (nextTab === "audit" || next.has("order")) {
+        setActiveOrderId(next.get("order"));
+      }
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
@@ -861,7 +864,7 @@ export function CetakTepatApp() {
   const handleTabChange = useCallback(
     (tab: ActiveTab) => {
       setTraceDrawerOpen(false);
-      navigate(tab, tab === "audit" ? activeOrderId : null);
+      navigate(tab, activeOrderId);
     },
     [activeOrderId, navigate],
   );
@@ -1045,6 +1048,7 @@ export function CetakTepatApp() {
                 activeOrder={activeOrder}
                 activeInspection={activeInspection}
                 activeMeta={activeMeta}
+                inventory={dashboard.inventory}
                 machineJobs={dashboard.machineJobs}
                 pricingRules={dashboard.pricingRules}
                 engineMode={dashboard.engineMode}
@@ -1070,7 +1074,7 @@ export function CetakTepatApp() {
                 onOpenPagePreview={setPreviewPage}
                 onOpenWa={setWaPreview}
                 onJumpToQueue={() => handleTabChange("queue")}
-                onJumpToInventory={() => navigate("inventory", null)}
+                onJumpToInventory={() => handleTabChange("inventory")}
               />
             )}
 

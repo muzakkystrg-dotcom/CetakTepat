@@ -292,7 +292,7 @@ export function AgentTraceDrawer({
                   </span>
                   <div className="min-w-0 flex-1 rounded-[var(--radius-md)] border border-[var(--color-accent-border)] bg-[var(--color-accent-soft)] p-3 text-xs text-[var(--color-accent-ink)]">
                     <div className="font-semibold">
-                      7. <span className="mono">commit_order_and_dispatch</span> (Terkunci)
+                      Tahap berikutnya: <span className="mono">commit_order_and_dispatch</span> (Terkunci)
                     </div>
                     <p className="mt-1 text-[12px] leading-relaxed">
                       Menunggu persetujuan operator di gerbang Stop-Before-Print. Tidak ada stok atau antrean yang diubah.

@@ -15,6 +15,7 @@ import {
   computeColorRatioFromRgba,
   computeMinLeftMarginFromRgba,
   computeMinLeftMarginMm,
+  normalizePdfInspection,
   ptToMm,
   validatePdfInspectionResult,
 } from "./inspector";
@@ -695,4 +696,157 @@ test("M-4: wrapText adds ellipsis for maxLines=1 and ticket overflows cleanly ac
   assert.ok(texts[0].includes(`Hal. 1/${loaded.getPageCount()}`));
   assert.ok(texts[1].includes(`Hal. 2/${loaded.getPageCount()}`));
   assert.ok(texts[1].includes("(Lanjutan)"));
+});
+
+test("Delta audit ccba393: H-3 schema/normalize, M-3 descender/ttb margin, M-4 wrap/mono WA, M-5 NONE/F4 ticket", async () => {
+  // H-3: Reject spoofed paperSize, leftMarginMm > widthMm, and duplicate paperSizes.
+  const basePage = {
+    pageNumber: 1,
+    paperSize: "A4" as const,
+    widthMm: 215,
+    heightMm: 330,
+    colorType: "BW" as const,
+    colorRatio: 0,
+    leftMarginMm: 20,
+    marginRisk: false,
+  };
+  assert.throws(() =>
+    validatePdfInspectionResult({
+      fileName: "spoof.pdf",
+      fileSizeBytes: 100,
+      pageCount: 1,
+      paperSizes: ["A4"],
+      hasMixedPaperSizes: false,
+      bwPages: 1,
+      accidentalColorPages: 0,
+      fullColorPages: 0,
+      marginRiskPages: [],
+      pages: [basePage],
+      inspectionMs: 1,
+    }),
+  );
+  assert.throws(() =>
+    validatePdfInspectionResult({
+      fileName: "dup.pdf",
+      fileSizeBytes: 100,
+      pageCount: 1,
+      paperSizes: ["F4", "F4"],
+      hasMixedPaperSizes: false,
+      bwPages: 1,
+      accidentalColorPages: 0,
+      fullColorPages: 0,
+      marginRiskPages: [],
+      pages: [{ ...basePage, paperSize: "F4" }],
+      inspectionMs: 1,
+    }),
+  );
+  assert.throws(() =>
+    validatePdfInspectionResult({
+      fileName: "oob.pdf",
+      fileSizeBytes: 100,
+      pageCount: 1,
+      paperSizes: ["F4"],
+      hasMixedPaperSizes: false,
+      bwPages: 1,
+      accidentalColorPages: 0,
+      fullColorPages: 0,
+      marginRiskPages: [],
+      pages: [{ ...basePage, paperSize: "F4", leftMarginMm: 300 }],
+      inspectionMs: 1,
+    }),
+  );
+  const normalized = normalizePdfInspection({
+    fileName: "norm.pdf",
+    fileSizeBytes: 100,
+    pageCount: 1,
+    paperSizes: ["A4", "A4"],
+    hasMixedPaperSizes: true,
+    bwPages: 1,
+    accidentalColorPages: 0,
+    fullColorPages: 0,
+    marginRiskPages: [],
+    pages: [{ ...basePage, colorRatio: 0.2, leftMarginMm: 9 }],
+    inspectionMs: 1,
+  });
+  assert.deepEqual(normalized.paperSizes, ["F4"]);
+  assert.equal(normalized.hasMixedPaperSizes, false);
+  assert.equal(normalized.fullColorPages, 1);
+  assert.deepEqual(normalized.marginRiskPages, [1]);
+
+  // M-3: Descender on /Rotate 90 text and vertical ttb text extend measured left edge.
+  const rot90Desc = computeMinLeftMarginMm(
+    [{ str: "gyp", transform: [0, 12, -12, 0, 44, 100], width: 20, height: 12 }],
+    210,
+  );
+  // Baseline x=44pt, h=12pt along vx=-1 -> top is 32pt; without descender = 11.29mm, with -0.25*h stays 32pt.
+  const rot90Flip = computeMinLeftMarginMm(
+    [{ str: "gyp", transform: [0, -12, 12, 0, 44, 200], width: 20, height: 12 }],
+    210,
+  );
+  // Here vx=+1 so -0.25*h moves left to 41pt (14.46mm < 15.52mm baseline).
+  assert.ok(rot90Desc < 12);
+  assert.ok(rot90Flip < ptToMm(44));
+
+  const ttbMargin = computeMinLeftMarginMm(
+    [{ str: "A", transform: [12, 0, 0, 12, 48, 200], width: 12, height: 12, dir: "ttb" }],
+    210,
+  );
+  // Vertical ttb includes -0.5*w -> 42pt (14.82mm < 16.93mm origin).
+  assert.ok(ttbMargin < ptToMm(48));
+
+  // M-4: wrapText splits oversized token across available lines before ellipsis on last line.
+  const doc = await PDFDocument.create();
+  const mono = await doc.embedFont(StandardFonts.Courier);
+  const longToken = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const wrapped = wrapText(`prefix ${longToken}`, mono, 8, 90, 3);
+  assert.equal(wrapped.length, 3);
+  assert.equal(wrapped[0], "prefix");
+  assert.ok(!wrapped[1].endsWith("..."));
+  assert.ok(wrapped[2].endsWith("..."));
+
+  // M-5: BW-only F4 on mixed A4+F4 order still emits F4 tray note; NONE binding omits narrow-margin warning.
+  const mixedBwF4NoneOrder: OrderWithDetails = {
+    id: "ord-m5-none",
+    orderCode: "#CT-150",
+    customerName: "Dika",
+    customerPhone: "0812-0000-0123-4567-8901-2345-6789",
+    fileName: "m5.pdf",
+    pageCount: 2,
+    bindingType: "NONE",
+    coverColor: "NONE",
+    isRush: false,
+    deadlineAt: "2026-12-28T08:00:00.000Z",
+    customerNote: "",
+    status: "APPROVED",
+    quoteStandard: 1850,
+    quoteFinal: 1850,
+    savingsAmount: 0,
+    riskSummaryJson: "[]",
+    hitlDecisionsJson: "{}",
+    auditQueueVersion: null,
+    createdAt: "2026-12-28T04:00:00.000Z",
+    pages: [
+      { id: 1, orderId: "ord-m5-none", pageNumber: 1, paperSize: "F4", widthMm: 215, heightMm: 330, colorType: "BW", colorRatio: 0, leftMarginMm: 8, marginRisk: true },
+      { id: 2, orderId: "ord-m5-none", pageNumber: 2, paperSize: "A4", widthMm: 210, heightMm: 297, colorType: "FULL_COLOR", colorRatio: 0.2, leftMarginMm: 8, marginRisk: true },
+    ],
+    machineJobs: [
+      { id: "mj-bw", orderId: "ord-m5-none", machineType: "BW_PRINTER", pageRanges: "1", paperSize: "F4", estimatedMinutes: 1, startAt: "2026-12-28T04:05:00.000Z", endAt: "2026-12-28T04:06:00.000Z", status: "QUEUED", isDelayed: false },
+      { id: "mj-col", orderId: "ord-m5-none", machineType: "COLOR_PRINTER", pageRanges: "2", paperSize: "A4", estimatedMinutes: 1, startAt: "2026-12-28T04:05:00.000Z", endAt: "2026-12-28T04:06:00.000Z", status: "QUEUED", isDelayed: false },
+    ],
+    traces: [],
+    waNotifications: [],
+    risks: [],
+    hitlDecisions: {
+      convertAccidentalColorToBw: false,
+      autoScaleNarrowMargin: false,
+      splitPaperTrays: true,
+      rushDecision: null,
+    },
+  };
+  const m5Bytes = await generateWorkTicketPdf(mixedBwF4NoneOrder);
+  const m5Text = await extractTicketText(m5Bytes);
+  assert.ok(m5Text.includes("F4"));
+  assert.ok(m5Text.includes("Tanpa jilid. Gunakan skala cetak 100%."));
+  assert.ok(!m5Text.includes("auto-scale NONAKTIF"));
+  assert.ok(!m5Text.includes("margin kiri < 15 mm"));
 });

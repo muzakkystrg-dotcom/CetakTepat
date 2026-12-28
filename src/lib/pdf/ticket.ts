@@ -128,13 +128,36 @@ export function wrapText(
 
     if (current) {
       lines.push(current);
-      current =
-        font.widthOfTextAtSize(word, size) <= maxWidth
-          ? word
-          : truncateWithEllipsis(word, font, size, maxWidth);
-    } else {
-      lines.push(truncateWithEllipsis(word, font, size, maxWidth));
       current = "";
+    }
+
+    if (font.widthOfTextAtSize(word, size) <= maxWidth) {
+      current = word;
+      continue;
+    }
+
+    // Break oversized single tokens across remaining lines before applying ellipsis on the last line.
+    let remaining = word;
+    while (remaining.length > 0) {
+      if (lines.length === maxLines - 1) {
+        const rest = [remaining, ...words.slice(i + 1)].filter(Boolean).join(" ");
+        lines.push(truncateWithEllipsis(rest, font, size, maxWidth));
+        return lines;
+      }
+      if (font.widthOfTextAtSize(remaining, size) <= maxWidth) {
+        current = remaining;
+        break;
+      }
+      let take = 1;
+      for (let len = 2; len <= remaining.length; len++) {
+        if (font.widthOfTextAtSize(remaining.slice(0, len), size) <= maxWidth) {
+          take = len;
+        } else {
+          break;
+        }
+      }
+      lines.push(remaining.slice(0, take));
+      remaining = remaining.slice(take);
     }
   }
 
@@ -588,12 +611,13 @@ export async function generateWorkTicketPdf(
       font,
       color: COLORS.subtle,
     });
-    const leftVal = wrapText(lv, bold, 8.2, 152, 1)[0] ?? "-";
+    const leftFont = lk === "No. WhatsApp" ? mono : bold;
+    const leftVal = wrapText(lv, leftFont, 8.2, 152, 1)[0] ?? "-";
     page.drawText(leftVal, {
       x: leftColX + 94,
       y: rowY,
       size: 8.2,
-      font: lk === "No. WhatsApp" ? mono : bold,
+      font: leftFont,
       color: COLORS.inkDark,
     });
 
@@ -678,7 +702,9 @@ export async function generateWorkTicketPdf(
     .filter((p) => p.marginRisk)
     .map((p) => p.pageNumber);
   const bwPaperSizes = Array.from(new Set(activeBwPages.map((p) => p.paperSize)));
-  const bwHasMixedPapers = bwPaperSizes.length > 1;
+  const bwHasMixedPapers =
+    bwPaperSizes.length > 1 ||
+    (hasMixedPapers && bwPaperSizes.some((s) => s !== "A4"));
 
   const bwNotes: string[] = [];
   if (accidentalPages.length > 0 && hitl?.convertAccidentalColorToBw) {
@@ -686,14 +712,18 @@ export async function generateWorkTicketPdf(
       `Konversi aktif: hal. link biru (${compressPageRanges(accidentalPages)}) dialihkan ke Printer BW untuk penghematan.`,
     );
   }
-  if (bwNarrowPages.length > 0) {
-    bwNotes.push(
-      hitl?.autoScaleNarrowMargin
-        ? `WAJIB Auto-scale 94% (geser kanan) untuk hal. margin sempit: ${compressPageRanges(bwNarrowPages)}.`
-        : `Perhatian margin kiri < 15 mm pada hal. ${compressPageRanges(bwNarrowPages)} (auto-scale NONAKTIF sesuai keputusan operator).`,
-    );
+  if (order.bindingType !== "NONE") {
+    if (bwNarrowPages.length > 0) {
+      bwNotes.push(
+        hitl?.autoScaleNarrowMargin
+          ? `WAJIB Auto-scale 94% (geser kanan) untuk hal. margin sempit: ${compressPageRanges(bwNarrowPages)}.`
+          : `Perhatian margin kiri < 15 mm pada hal. ${compressPageRanges(bwNarrowPages)} (auto-scale NONAKTIF sesuai keputusan operator).`,
+      );
+    } else {
+      bwNotes.push("Margin kiri seluruh halaman aman (>= 15 mm). Gunakan skala cetak 100%.");
+    }
   } else {
-    bwNotes.push("Margin kiri seluruh halaman aman (>= 15 mm). Gunakan skala cetak 100%.");
+    bwNotes.push("Tanpa jilid. Gunakan skala cetak 100%.");
   }
   if (bwHasMixedPapers) {
     bwNotes.push(
@@ -750,7 +780,7 @@ export async function generateWorkTicketPdf(
         : `Halaman link biru (${compressPageRanges(accidentalPages)}) TETAP dicetak di Printer Warna.`,
     );
   }
-  if (colorNarrowPages.length > 0) {
+  if (order.bindingType !== "NONE" && colorNarrowPages.length > 0) {
     colorNotes.push(
       hitl?.autoScaleNarrowMargin
         ? `WAJIB Auto-scale 94% (geser kanan) untuk hal. warna margin sempit: ${compressPageRanges(colorNarrowPages)}.`

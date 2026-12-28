@@ -24,6 +24,7 @@ import type {
   CoverColor,
   DemoScenarioMeta,
   HitlDecisions,
+  InventoryItemRecord,
   MachineJobRecord,
   OrderWithDetails,
   PageInspection,
@@ -106,6 +107,7 @@ interface AuditWorkspaceProps {
   activeOrder: OrderWithDetails | null;
   activeInspection: PdfInspectionResult | null;
   activeMeta: AuditRuntimeMeta | null;
+  inventory: InventoryItemRecord[];
   machineJobs: MachineJobRecord[];
   pricingRules: PricingRuleRecord[];
   engineMode: "gemini" | "deterministic";
@@ -284,6 +286,7 @@ export function AuditWorkspace({
   activeOrder,
   activeInspection,
   activeMeta,
+  inventory,
   machineJobs,
   pricingRules,
   engineMode,
@@ -363,10 +366,12 @@ export function AuditWorkspace({
           }
         : decisions;
 
+  const rushApplied = activeOrder
+    ? effectiveIsRush && effectiveDecisions.rushDecision === "ACCEPT_AND_PREEMPT"
+    : effectiveIsRush;
+
   const liveQuote = useMemo(() => {
     if (!displayInspection) return null;
-    const rushApplied =
-      effectiveIsRush && effectiveDecisions.rushDecision !== "REJECT_RUSH_TO_REGULAR";
     return computeLiveQuote(
       displayInspection,
       pricingRules,
@@ -378,9 +383,8 @@ export function AuditWorkspace({
     displayInspection,
     pricingRules,
     effectiveBinding,
-    effectiveIsRush,
+    rushApplied,
     effectiveDecisions.convertAccidentalColorToBw,
-    effectiveDecisions.rushDecision,
   ]);
 
   const liveSplit = useMemo(() => {
@@ -392,15 +396,29 @@ export function AuditWorkspace({
     );
   }, [displayInspection, effectiveBinding, effectiveDecisions.convertAccidentalColorToBw]);
 
+  const preferRefreshedQuote = Boolean(
+    queueConflictMessage &&
+      activeMeta?.refreshedQuote &&
+      (activeMeta.refreshedQuote.rushFee > 0) === rushApplied,
+  );
+
   const displayStandardTotal = useMemo(() => {
     if (isLocked && activeOrder) return activeOrder.quoteStandard;
+    if (preferRefreshedQuote && activeMeta?.refreshedQuote) {
+      return activeMeta.refreshedQuote.standardTotal;
+    }
     if (liveQuote) return liveQuote.standardTotal;
     if (activeMeta?.refreshedQuote) return activeMeta.refreshedQuote.standardTotal;
     return activeOrder ? activeOrder.quoteStandard : 0;
-  }, [isLocked, activeOrder, liveQuote, activeMeta?.refreshedQuote]);
+  }, [isLocked, activeOrder, preferRefreshedQuote, liveQuote, activeMeta?.refreshedQuote]);
 
   const displayFinalTotal = useMemo(() => {
     if (isLocked && activeOrder) return activeOrder.quoteFinal;
+    if (preferRefreshedQuote && activeMeta?.refreshedQuote) {
+      return effectiveDecisions.convertAccidentalColorToBw
+        ? activeMeta.refreshedQuote.ecoTotal
+        : activeMeta.refreshedQuote.standardTotal;
+    }
     if (liveQuote) {
       return effectiveDecisions.convertAccidentalColorToBw
         ? liveQuote.ecoTotal
@@ -415,13 +433,128 @@ export function AuditWorkspace({
   }, [
     isLocked,
     activeOrder,
+    preferRefreshedQuote,
     liveQuote,
     activeMeta?.refreshedQuote,
     effectiveDecisions.convertAccidentalColorToBw,
   ]);
 
   const displaySavings = Math.max(0, displayStandardTotal - displayFinalTotal);
-  const displayRisks = activeMeta?.refreshedRisks ?? activeOrder?.risks ?? [];
+  const rawRisks = activeMeta?.refreshedRisks ?? activeOrder?.risks ?? [];
+
+  // H-4: Re-evaluate stock risks live from current inventory while awaiting approval so restocking immediately unlocks Approve.
+  const displayRisks = useMemo(() => {
+    if (!activeOrder || activeOrder.status !== "AWAITING_APPROVAL" || !displayInspection) {
+      return rawRisks;
+    }
+    const bySku = new Map<string, InventoryItemRecord>();
+    for (const item of inventory) bySku.set(item.sku, item);
+
+    let a4Req = 0;
+    let f4Req = 0;
+    for (const p of displayInspection.pages) {
+      if (p.paperSize === "F4") f4Req++;
+      else a4Req++;
+    }
+
+    const liveStockChecks: Array<{
+      sku: string;
+      name: string;
+      required: number;
+      available: number;
+      unit: string;
+      sufficient: boolean;
+      lowStockAfter: boolean;
+    }> = [];
+    if (a4Req > 0) {
+      const item = bySku.get("KERTAS_A4");
+      const avail = item?.stockQty ?? 0;
+      const threshold = item?.lowStockThreshold ?? 100;
+      liveStockChecks.push({
+        sku: "KERTAS_A4",
+        name: item?.name ?? "Kertas HVS A4 80gsm",
+        required: a4Req,
+        available: avail,
+        unit: item?.unit ?? "lbr",
+        sufficient: avail >= a4Req,
+        lowStockAfter: avail - a4Req <= threshold,
+      });
+    }
+    if (f4Req > 0) {
+      const item = bySku.get("KERTAS_F4");
+      const avail = item?.stockQty ?? 0;
+      const threshold = item?.lowStockThreshold ?? 50;
+      liveStockChecks.push({
+        sku: "KERTAS_F4",
+        name: item?.name ?? "Kertas HVS F4/Folio 80gsm",
+        required: f4Req,
+        available: avail,
+        unit: item?.unit ?? "lbr",
+        sufficient: avail >= f4Req,
+        lowStockAfter: avail - f4Req <= threshold,
+      });
+    }
+    if (effectiveBinding === "SOFT_COVER" || effectiveBinding === "HARD_COVER") {
+      const coverColor = activeOrder.coverColor;
+      if (coverColor && coverColor !== "NONE") {
+        const sku = `COVER_${coverColor}`;
+        const item = bySku.get(sku);
+        const avail = item?.stockQty ?? 0;
+        const threshold = item?.lowStockThreshold ?? 5;
+        liveStockChecks.push({
+          sku,
+          name: item?.name ?? `Cover Jilid ${coverColor}`,
+          required: 1,
+          available: avail,
+          unit: item?.unit ?? "pcs",
+          sufficient: avail >= 1,
+          lowStockAfter: avail - 1 <= threshold,
+        });
+      }
+    }
+
+    const nonStockRisks = rawRisks.filter(
+      (r) =>
+        r.code !== "STOCK_INSUFFICIENT" &&
+        r.code !== "STOCK_LOW" &&
+        r.code !== "ALL_CLEAR",
+    );
+    const updatedStockRisks: RiskItem[] = [];
+    for (const item of liveStockChecks) {
+      if (!item.sufficient) {
+        updatedStockRisks.push({
+          id: `risk-stock-out-${item.sku.toLowerCase()}`,
+          severity: "CRITICAL",
+          code: "STOCK_INSUFFICIENT",
+          title: `Stok ${item.name} tidak cukup`,
+          detail: `Butuh ${item.required} ${item.unit}, tersedia ${item.available} ${item.unit}. Restok atau tahan order sebelum mencetak.`,
+        });
+      } else if (item.lowStockAfter) {
+        updatedStockRisks.push({
+          id: `risk-stock-low-${item.sku.toLowerCase()}`,
+          severity: "WARNING",
+          code: "STOCK_LOW",
+          title: `Stok ${item.name} menipis setelah order ini`,
+          detail: `Tersedia ${item.available} ${item.unit}, akan tersisa ${item.available - item.required} ${item.unit} setelah dipakai ${item.required} ${item.unit}.`,
+        });
+      }
+    }
+
+    const merged = [...nonStockRisks, ...updatedStockRisks];
+    const hasWarnOrCrit = merged.some(
+      (r) => r.severity === "CRITICAL" || r.severity === "WARNING",
+    );
+    if (!hasWarnOrCrit) {
+      merged.push({
+        id: "risk-all-clear",
+        severity: "OK",
+        code: "ALL_CLEAR",
+        title: "Semua pemeriksaan aman",
+        detail: "Ukuran kertas, margin jilid, stok bahan, dan antrean mesin dalam kondisi aman.",
+      });
+    }
+    return merged;
+  }, [activeOrder, displayInspection, effectiveBinding, inventory, rawRisks]);
 
   const effectiveSchedule = useMemo(() => {
     if (activeMeta?.schedule) return activeMeta.schedule;
