@@ -127,6 +127,26 @@ function humanizeRequestError(action: string, serverMessage?: string): string {
   return `${action} belum berhasil diproses. Data Anda tetap aman, silakan coba lagi.`;
 }
 
+const TECHNICAL_ERROR_PATTERN =
+  /failed to fetch|load failed|networkerror|network request failed|fetch failed|err_network|err_internet|aborted|the operation was aborted|unexpected token|unexpected end of json|is not valid json|http\s+\d+/i;
+
+function humanizeCaughtError(
+  action: string,
+  err: unknown,
+  fallbackMessage?: string,
+): string {
+  const defaultMsg =
+    fallbackMessage ??
+    `Tidak dapat terhubung ke server saat ${action.toLowerCase()}. Data Anda tetap aman, periksa koneksi lalu klik Coba lagi.`;
+
+  if (!(err instanceof Error)) return defaultMsg;
+  const raw = err.message.trim();
+  if (!raw || TECHNICAL_ERROR_PATTERN.test(raw)) {
+    return defaultMsg;
+  }
+  return raw;
+}
+
 function WorkspaceSkeleton() {
   return (
     <div
@@ -245,9 +265,11 @@ export function CetakTepatApp() {
       setDashboard(data);
     } catch (err) {
       setLoadError(
-        err instanceof Error
-          ? `${err.message} Pastikan server aplikasi berjalan lalu muat ulang.`
-          : "Gagal memuat data awal. Pastikan server aplikasi berjalan lalu muat ulang.",
+        humanizeCaughtError(
+          "memuat data awal",
+          err,
+          "Tidak dapat terhubung ke server saat memuat data awal. Pastikan server aplikasi berjalan lalu klik Coba muat ulang.",
+        ),
       );
     } finally {
       setLoadingInitial(false);
@@ -376,9 +398,7 @@ export function CetakTepatApp() {
       } catch (err) {
         showToast(
           "error",
-          err instanceof Error
-            ? err.message
-            : "Audit agen belum berhasil. Data Anda tetap aman, silakan coba lagi.",
+          humanizeCaughtError("menjalankan pemeriksaan dokumen", err),
           () => {
             void executeAudit(inspection, formInput, scenarioId);
           },
@@ -419,9 +439,7 @@ export function CetakTepatApp() {
       } catch (err) {
         showToast(
           "error",
-          err instanceof Error
-            ? err.message
-            : "Skenario demo gagal diproses. Data Anda tetap aman.",
+          humanizeCaughtError("memuat sampel PDF", err),
           () => {
             void handleRunScenario(scenario);
           },
@@ -453,9 +471,11 @@ export function CetakTepatApp() {
       } catch (err) {
         showToast(
           "error",
-          err instanceof Error
-            ? `${err.message} Pastikan file PDF tidak rusak atau terkunci sandi.`
-            : "File PDF gagal dibaca. Pastikan file tidak rusak atau terkunci sandi.",
+          humanizeCaughtError(
+            "membaca file PDF",
+            err,
+            "File PDF gagal dibaca. Pastikan file tidak rusak atau terkunci sandi, lalu coba lagi.",
+          ),
         );
       }
     },
@@ -616,9 +636,7 @@ export function CetakTepatApp() {
     } catch (err) {
       showToast(
         "error",
-        err instanceof Error
-          ? err.message
-          : "Persetujuan order gagal diproses. Data Anda tetap aman.",
+        humanizeCaughtError("menyetujui order", err),
         () => {
           void handleApprove();
         },
@@ -690,9 +708,7 @@ export function CetakTepatApp() {
     } catch (err) {
       showToast(
         "error",
-        err instanceof Error
-          ? err.message
-          : "Penahanan order gagal diproses. Data Anda tetap aman.",
+        humanizeCaughtError("menahan order", err),
         () => {
           void handleHold();
         },
@@ -726,9 +742,7 @@ export function CetakTepatApp() {
     } catch (err) {
       showToast(
         "error",
-        err instanceof Error
-          ? `${err.message} Data saat ini tetap aman, silakan coba lagi.`
-          : "Gagal mereset data demo. Data saat ini tetap aman.",
+        humanizeCaughtError("mereset data demo", err),
         () => {
           void handleConfirmResetDemo();
         },
@@ -770,9 +784,11 @@ export function CetakTepatApp() {
         if (prevDashboard) setDashboard(prevDashboard);
         showToast(
           "error",
-          err instanceof Error
-            ? err.message
-            : `Stok ${item.name} gagal diperbarui. Data dikembalikan.`,
+          humanizeCaughtError(
+            `memperbarui stok ${item.name}`,
+            err,
+            `Tidak dapat terhubung ke server saat memperbarui stok ${item.name}. Perubahan dibatalkan dan data Anda tetap aman, silakan klik Coba lagi.`,
+          ),
           () => {
             void handleRestock(item, deltaQty);
           },
@@ -797,9 +813,7 @@ export function CetakTepatApp() {
       } catch (err) {
         showToast(
           "error",
-          err instanceof Error
-            ? err.message
-            : `Tarif ${rule.label} gagal diperbarui. Data tetap aman.`,
+          humanizeCaughtError(`memperbarui tarif ${rule.label}`, err),
           () => {
             void handleUpdatePrice(rule, unitPrice);
           },
