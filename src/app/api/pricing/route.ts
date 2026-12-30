@@ -73,6 +73,12 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
+    if (parsed.data.unitPrice === existing.unitPrice) {
+      const state = await getDashboardState(workspaceId);
+      const rule = state.pricingRules.find((r) => r.ruleKey === parsed.data.ruleKey);
+      return applyCookie(NextResponse.json({ rule, state }));
+    }
+
     const nowIso = new Date().toISOString();
     let updated = false;
     for (let attempt = 0; attempt < 3; attempt++) {

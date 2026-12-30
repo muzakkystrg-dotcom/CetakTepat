@@ -25,19 +25,42 @@ export function validateGeminiSummaryAmounts(
   summary: string,
   quote: QuoteBreakdown,
 ): boolean {
-  const allowed = new Set([
-    quote.standardTotal,
-    quote.ecoTotal,
-    quote.savingsAmount,
-  ]);
-  const matches = summary.match(/Rp\s*[\d.]+/gi) ?? [];
-  for (const token of matches) {
-    const digits = token.replace(/[^\d]/g, "");
-    const value = Number.parseInt(digits, 10);
-    if (!Number.isFinite(value) || !allowed.has(value)) {
+  const allowed = new Set<number>(
+    [
+      quote.standardTotal,
+      quote.ecoTotal,
+      quote.bindingFee,
+      quote.rushFee,
+      ...(quote.savingsAmount > 0 ? [quote.savingsAmount] : []),
+    ].filter((n) => Number.isFinite(n) && n > 0),
+  );
+
+  const checkToken = (rawNumber: string, scale?: string): boolean => {
+    if (scale) return false;
+    const cleaned = rawNumber.replace(/[.,]+$/, "");
+    if (!cleaned) return true;
+    const commaMatch = cleaned.match(/,(\d+)$/);
+    if (commaMatch && commaMatch[1] !== "00") {
       return false;
     }
+    const withoutCents = cleaned.replace(/,00$/, "");
+    if (withoutCents.includes(",")) return false;
+    const digits = withoutCents.replace(/\./g, "");
+    if (!/^\d+$/.test(digits)) return false;
+    const value = Number.parseInt(digits, 10);
+    return Number.isFinite(value) && value > 0 && allowed.has(value);
+  };
+
+  const prefixRegex = /(?<![a-zA-Z])(?:Rp\.?|IDR)\s*([\d.,]+)(?:\s*(ribu|rb|juta|jt|miliar))?\b/gi;
+  for (const match of summary.matchAll(prefixRegex)) {
+    if (!checkToken(match[1] ?? "", match[2])) return false;
   }
+
+  const suffixRegex = /(?<![a-zA-Z\d])([\d.,]+)\s*(?:(ribu|rb|juta|jt|miliar)\s*)?rupiah\b/gi;
+  for (const match of summary.matchAll(suffixRegex)) {
+    if (!checkToken(match[1] ?? "", match[2])) return false;
+  }
+
   return true;
 }
 
@@ -93,7 +116,7 @@ export async function parseNoteWithGemini(note: string): Promise<GeminiAssistRes
     const response = await withTimeout(
       ai.models.generateContent({
         model,
-        contents: `Ekstrak preferensi cetak mahasiswa dari catatan berikut (Bahasa Indonesia): "${note}". Panggil fungsi extract_order_intent dengan nilai yang sesuai hanya jika disebut jelas. JANGAN petakan 'spiral', 'spiral kawat', 'steples', atau 'booklet' ke SOFT_COVER, HARD_COVER, atau LAKBAN; kosongkan bindingType jika jilid di luar keempat opsi itu.`,
+        contents: `Ekstrak preferensi cetak mahasiswa dari catatan berikut (Bahasa Indonesia): "${note}". Panggil fungsi extract_order_intent dengan nilai yang sesuai hanya jika disebut jelas tanpa negasi (jangan tandai isRush atau preferEcoBw bila diawali tidak/jangan/bukan/tanpa). JANGAN petakan 'ring kawat' atau 'booklet' ke jilid lain; kosongkan bindingType jika jilid di luar enam opsi itu.`,
         config: {
           temperature: 0,
           tools: [
@@ -108,7 +131,7 @@ export async function parseNoteWithGemini(note: string): Promise<GeminiAssistRes
                     properties: {
                       bindingType: {
                         type: Type.STRING,
-                        enum: ["NONE", "LAKBAN", "SOFT_COVER", "HARD_COVER"],
+                        enum: ["NONE", "STEPLES", "LAKBAN", "SPIRAL", "SOFT_COVER", "HARD_COVER"],
                       },
                       coverColor: {
                         type: Type.STRING,
@@ -136,7 +159,9 @@ export async function parseNoteWithGemini(note: string): Promise<GeminiAssistRes
 
     if (
       args.bindingType === "NONE" ||
+      args.bindingType === "STEPLES" ||
       args.bindingType === "LAKBAN" ||
+      args.bindingType === "SPIRAL" ||
       args.bindingType === "SOFT_COVER" ||
       args.bindingType === "HARD_COVER"
     ) {

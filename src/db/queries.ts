@@ -1,6 +1,7 @@
 import { asc, desc, eq, max } from "drizzle-orm";
+import { DEFAULT_PRICING } from "../lib/constants";
 import { DEFAULT_WORKSPACE_ID } from "../lib/workspace";
-import { ensureSchema, getDb, getRuntimeEnv } from "./index";
+import { ensureSchema, executeAtomicBatch, getDb, getRuntimeEnv } from "./index";
 import {
   agentTraces,
   inventoryItems,
@@ -26,7 +27,9 @@ import type {
   OrderStatus,
   OrderWithDetails,
   PaperSize,
+  PaymentStatus,
   PricingRuleRecord,
+  PrintMode,
   RiskItem,
   TracePhase,
   WaNotificationRecord,
@@ -102,12 +105,39 @@ export async function ensureWorkspaceSeeded(
   await ensureSchema();
   const db = await getDb();
   const existing = await db
-    .select({ id: pricingRules.id })
+    .select({ id: pricingRules.id, ruleKey: pricingRules.ruleKey })
     .from(pricingRules)
-    .where(eq(pricingRules.workspaceId, workspaceId))
-    .limit(1);
+    .where(eq(pricingRules.workspaceId, workspaceId));
   if (existing.length === 0) {
     await seedWorkspaceIfEmpty(workspaceId);
+    return;
+  }
+  const existingKeys = new Set(existing.map((r) => r.ruleKey));
+  const pfx = workspaceId === DEFAULT_WORKSPACE_ID ? "" : `${workspaceId}__`;
+  const missing: Array<{ id: string; key: string; label: string; price: number }> = [];
+  if (!existingKeys.has("BINDING_STEPLES")) {
+    missing.push({
+      id: `${pfx}pr-bind-steples`,
+      key: "BINDING_STEPLES",
+      label: "Steples Pinggir",
+      price: DEFAULT_PRICING.BINDING_STEPLES,
+    });
+  }
+  if (!existingKeys.has("BINDING_SPIRAL")) {
+    missing.push({
+      id: `${pfx}pr-bind-spiral`,
+      key: "BINDING_SPIRAL",
+      label: "Spiral Kawat",
+      price: DEFAULT_PRICING.BINDING_SPIRAL,
+    });
+  }
+  if (missing.length > 0) {
+    await executeAtomicBatch(
+      missing.map((m) => ({
+        sql: `INSERT OR IGNORE INTO pricing_rules (id, workspace_id, rule_key, label, unit_price) VALUES (?, ?, ?, ?, ?)`,
+        params: [m.id, workspaceId, m.key, m.label, m.price],
+      })),
+    );
   }
 }
 
@@ -257,6 +287,9 @@ export async function getDashboardState(
     ...o,
     bindingType: o.bindingType as BindingType,
     coverColor: o.coverColor as CoverColor,
+    copies: o.copies ?? 1,
+    printMode: (o.printMode as PrintMode) ?? "SINGLE_SIDED",
+    paymentStatus: (o.paymentStatus as PaymentStatus) ?? "UNPAID",
     status: o.status as OrderStatus,
     pages: pagesByOrder.get(o.id) ?? [],
     machineJobs: jobsByOrder.get(o.id) ?? [],

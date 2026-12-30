@@ -1,7 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { formatDateTimeWib, formatTimeWib, webhookStatusLabel } from "@/lib/format";
+import {
+  formatDateTimeWib,
+  formatTimeWib,
+  normalizeWaMePhone,
+  webhookStatusLabel,
+} from "@/lib/format";
 import type { WaNotificationRecord } from "@/lib/types";
 import {
   Check,
@@ -18,14 +23,6 @@ import { useDialogFocus } from "./useDialogFocus";
 interface WaDrawerProps {
   notification: WaNotificationRecord | null;
   onClose: () => void;
-}
-
-function normalizeWaMePhone(phone: string): string {
-  const digits = phone.replace(/[^\d]/g, "");
-  if (!digits) return "";
-  if (digits.startsWith("0")) return `62${digits.slice(1)}`;
-  if (digits.startsWith("8")) return `62${digits}`;
-  return digits;
 }
 
 export function WaDrawer({ notification, onClose }: WaDrawerProps) {
@@ -89,11 +86,11 @@ export function WaDrawer({ notification, onClose }: WaDrawerProps) {
                 id="wa-drawer-title"
                 className="truncate text-base font-bold text-[var(--color-foreground)]"
               >
-                Simulasi webhook WhatsApp
+                Pratinjau pesan WhatsApp
               </h2>
             </div>
             <p className="mt-0.5 text-xs text-[var(--color-muted-foreground)]">
-              Simulasi lokal, bukan API WhatsApp berbayar
+              Simulasi lokal, tidak terhubung ke API WhatsApp berbayar
             </p>
           </div>
           <button
@@ -110,7 +107,7 @@ export function WaDrawer({ notification, onClose }: WaDrawerProps) {
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[var(--color-muted-foreground)]">
               <User aria-hidden="true" className="h-3.5 w-3.5" />
-              Penerima (sintetis)
+              Penerima
             </span>
             <span className="font-semibold text-[var(--color-foreground)]">
               {notification.recipientName}
@@ -134,7 +131,7 @@ export function WaDrawer({ notification, onClose }: WaDrawerProps) {
             </div>
           )}
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--color-muted-foreground)]">Status webhook</span>
+            <span className="text-[var(--color-muted-foreground)]">Status pengiriman</span>
             <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-success-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-success-ink)]">
               <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
               {webhookStatusLabel(notification.webhookStatus)}
@@ -194,12 +191,12 @@ export function WaDrawer({ notification, onClose }: WaDrawerProps) {
               {copied ? (
                 <>
                   <Check aria-hidden="true" className="h-3.5 w-3.5 text-[var(--color-success)]" />
-                  Tersalin
+                  <span aria-live="polite">Tersalin</span>
                 </>
               ) : (
                 <>
                   <Copy aria-hidden="true" className="h-3.5 w-3.5" />
-                  Salin pesan
+                  <span aria-live="polite">Salin pesan</span>
                 </>
               )}
             </button>

@@ -913,3 +913,87 @@ test("B-7: work ticket splits BW into Batch 1 (100%) and Batch 2 (94%), hides A4
   assert.ok(letterText.includes("Letter"));
   assert.ok(letterText.includes("Gabung urutan hal. A4 / Letter rapi"));
 });
+
+test("SEC-H3, SEC-H4, SEC-M3 & F-1: clamped margin, content_band ignores full-height border/letterhead, no lone Batch 2, duplex/copies metadata", async () => {
+  const { computeMinLeftMarginMm, computeMinLeftMarginFromRgba } = await import("./inspector");
+
+  // SEC-H3: text clipped past right edge clamps to widthMm (never > widthMm)
+  const clipped = computeMinLeftMarginMm(
+    [{ str: "OFF", transform: [1, 0, 0, 1, 700, 100], width: 20, height: 10 }],
+    210,
+  );
+  assert.ok(clipped <= 210 && clipped >= 0);
+
+  // SEC-H4: content_band ignores header band + full-height solid decorative border at x=0
+  const w = 100;
+  const h = 100;
+  const rgba = new Uint8ClampedArray(w * h * 4).fill(255);
+  // Header dark band in top 10%
+  for (let row = 0; row < 10; row++) {
+    for (let col = 0; col < w; col++) {
+      const off = (row * w + col) * 4;
+      rgba[off] = 20;
+      rgba[off + 1] = 30;
+      rgba[off + 2] = 60;
+    }
+  }
+  // Full-height decorative border at col=0..1
+  for (let row = 0; row < h; row++) {
+    for (const col of [0, 1]) {
+      const off = (row * w + col) * 4;
+      rgba[off] = 30;
+      rgba[off + 1] = 30;
+      rgba[off + 2] = 30;
+    }
+  }
+  assert.equal(computeMinLeftMarginFromRgba(rgba, w, h, 210, "content_band"), null);
+  assert.equal(computeMinLeftMarginFromRgba(rgba, w, h, 210, "full"), 0);
+
+  // SEC-M3 & F-1: all-narrow ticket omits "Batch 2", replaces raw OTHER/LETTER, prints copies & duplex sheets
+  const allNarrowOrder: OrderWithDetails = {
+    id: "ord-sec-m3",
+    orderCode: "#CT-199",
+    customerName: "Tara",
+    customerPhone: "0812-0000-0199",
+    fileName: "sempit-semua.pdf",
+    pageCount: 2,
+    copies: 5,
+    printMode: "DUPLEX",
+    bindingType: "STEPLES",
+    coverColor: "NONE",
+    isRush: false,
+    deadlineAt: "2026-12-30T08:00:00.000Z",
+    customerNote: "",
+    status: "APPROVED",
+    quoteStandard: 13000,
+    quoteFinal: 13000,
+    savingsAmount: 0,
+    riskSummaryJson: "[]",
+    hitlDecisionsJson: "{}",
+    auditQueueVersion: null,
+    createdAt: "2026-12-30T04:00:00.000Z",
+    pages: [
+      { id: 1, orderId: "ord-sec-m3", pageNumber: 1, paperSize: "LETTER", widthMm: 216, heightMm: 279, colorType: "BW", colorRatio: 0, leftMarginMm: 9, marginRisk: true },
+      { id: 2, orderId: "ord-sec-m3", pageNumber: 2, paperSize: "OTHER", widthMm: 190, heightMm: 260, colorType: "BW", colorRatio: 0, leftMarginMm: 8, marginRisk: true },
+    ],
+    machineJobs: [
+      { id: "mj-bw", orderId: "ord-sec-m3", machineType: "BW_PRINTER", pageRanges: "1-2", paperSize: "LETTER+OTHER", estimatedMinutes: 1, startAt: "2026-12-30T04:05:00.000Z", endAt: "2026-12-30T04:06:00.000Z", status: "QUEUED", isDelayed: false },
+    ],
+    traces: [],
+    waNotifications: [],
+    risks: [],
+    hitlDecisions: {
+      convertAccidentalColorToBw: false,
+      autoScaleNarrowMargin: true,
+      splitPaperTrays: false,
+      rushDecision: null,
+    },
+  };
+  const m3Text = await extractTicketText(await generateWorkTicketPdf(allNarrowOrder));
+  assert.ok(!m3Text.includes("Batch 2"));
+  assert.ok(m3Text.includes("WAJIB Auto-scale 94% geser kanan: hal. 1-2."));
+  assert.ok(!/\bOTHER\b/.test(m3Text));
+  assert.ok(!/\bLETTER\b/.test(m3Text));
+  assert.ok(m3Text.includes("Bolak-Balik"));
+  assert.ok(m3Text.includes("5 lbr"));
+});

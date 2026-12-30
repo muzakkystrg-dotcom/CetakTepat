@@ -68,8 +68,18 @@ export async function ensureSchema(): Promise<void> {
       }
       await client.executeMultiple(SCHEMA_STATEMENTS.join(";\n") + ";");
       const updatedInfo = await client.execute("PRAGMA table_info(orders)");
-      if (!updatedInfo.rows.some((row) => String(row.name) === "audit_queue_version")) {
+      const cols = new Set(updatedInfo.rows.map((row) => String(row.name)));
+      if (!cols.has("audit_queue_version")) {
         await client.execute("ALTER TABLE orders ADD COLUMN audit_queue_version TEXT;");
+      }
+      if (!cols.has("copies")) {
+        await client.execute("ALTER TABLE orders ADD COLUMN copies INTEGER NOT NULL DEFAULT 1;");
+      }
+      if (!cols.has("print_mode")) {
+        await client.execute("ALTER TABLE orders ADD COLUMN print_mode TEXT NOT NULL DEFAULT 'SINGLE_SIDED';");
+      }
+      if (!cols.has("payment_status")) {
+        await client.execute("ALTER TABLE orders ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'UNPAID';");
       }
     })().catch((err) => {
       schemaReadyPromise = null;

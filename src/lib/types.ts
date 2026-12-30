@@ -1,6 +1,14 @@
 export type PaperSize = "A4" | "F4" | "LETTER" | "OTHER";
 export type ColorType = "BW" | "ACCIDENTAL_COLOR" | "FULL_COLOR";
-export type BindingType = "NONE" | "LAKBAN" | "SOFT_COVER" | "HARD_COVER";
+export type BindingType =
+  | "NONE"
+  | "STEPLES"
+  | "LAKBAN"
+  | "SPIRAL"
+  | "SOFT_COVER"
+  | "HARD_COVER";
+export type PrintMode = "SINGLE_SIDED" | "DUPLEX";
+export type PaymentStatus = "UNPAID" | "DP" | "PAID";
 export type CoverColor = "NONE" | "BIRU" | "MERAH" | "HIJAU" | "KUNING";
 export type MachineType = "BW_PRINTER" | "COLOR_PRINTER" | "BINDING_STATION";
 export type OrderStatus =
@@ -203,6 +211,9 @@ export interface OrderRecord {
   pageCount: number;
   bindingType: BindingType;
   coverColor: CoverColor;
+  copies?: number;
+  printMode?: PrintMode;
+  paymentStatus?: PaymentStatus;
   isRush: boolean;
   deadlineAt: string;
   customerNote: string;
@@ -277,4 +288,7 @@ export interface ParsedCustomerNote {
   unsupportedDirectives?: string[];
   suggestedBindingType?: BindingType;
   suggestedCoverColor?: CoverColor;
+  suggestedIsRush?: boolean;
+  suggestedCopies?: number;
+  suggestedPrintMode?: PrintMode;
 }

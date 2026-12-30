@@ -7,7 +7,9 @@ export const MACHINE_SPEEDS = {
 
 export const BINDING_DURATION_MINUTES: Record<BindingType, number> = {
   NONE: 0,
+  STEPLES: 2,
   LAKBAN: 4,
+  SPIRAL: 8,
   SOFT_COVER: 12,
   HARD_COVER: 25,
 };
@@ -17,7 +19,9 @@ export const DEFAULT_PRICING = {
   BW_F4: 350,
   COLOR_A4: 1500,
   COLOR_F4: 1750,
+  BINDING_STEPLES: 2000,
   BINDING_LAKBAN: 4000,
+  BINDING_SPIRAL: 15000,
   BINDING_SOFT_COVER: 12000,
   BINDING_HARD_COVER: 35000,
   RUSH_FEE: 5000,
@@ -95,7 +99,9 @@ export const DEMO_SCENARIOS: DemoScenarioMeta[] = [
 
 export const BINDING_LABELS: Record<BindingType, string> = {
   NONE: "Tanpa Jilid",
+  STEPLES: "Steples Pinggir",
   LAKBAN: "Jilid Lakban",
+  SPIRAL: "Spiral Kawat",
   SOFT_COVER: "Soft Cover",
   HARD_COVER: "Hard Cover",
 };

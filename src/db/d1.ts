@@ -59,10 +59,22 @@ export async function ensureSchema(): Promise<void> {
       const updatedInfo = await env.DB.prepare("PRAGMA table_info(orders)").all<{
         name?: string;
       }>();
-      if (!(updatedInfo.results ?? []).some((r) => r.name === "audit_queue_version")) {
-        await env.DB.batch([
-          env.DB.prepare("ALTER TABLE orders ADD COLUMN audit_queue_version TEXT"),
-        ]);
+      const cols = new Set((updatedInfo.results ?? []).map((r) => String(r.name ?? "")));
+      const alterStmts: string[] = [];
+      if (!cols.has("audit_queue_version")) {
+        alterStmts.push("ALTER TABLE orders ADD COLUMN audit_queue_version TEXT");
+      }
+      if (!cols.has("copies")) {
+        alterStmts.push("ALTER TABLE orders ADD COLUMN copies INTEGER NOT NULL DEFAULT 1");
+      }
+      if (!cols.has("print_mode")) {
+        alterStmts.push("ALTER TABLE orders ADD COLUMN print_mode TEXT NOT NULL DEFAULT 'SINGLE_SIDED'");
+      }
+      if (!cols.has("payment_status")) {
+        alterStmts.push("ALTER TABLE orders ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'UNPAID'");
+      }
+      if (alterStmts.length > 0) {
+        await env.DB.batch(alterStmts.map((stmt) => env.DB!.prepare(stmt)));
       }
     })().catch((err) => {
       schemaReadyPromise = null;

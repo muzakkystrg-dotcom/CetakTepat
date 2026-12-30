@@ -26,13 +26,26 @@ const inventoryPatchSchema = z
       .min(0, "Stok tidak boleh negatif.")
       .max(1_000_000, "Stok melebihi batas maksimum.")
       .optional(),
+    lowStockThreshold: z
+      .number()
+      .finite()
+      .int()
+      .min(0, "Batas minimum tidak boleh negatif.")
+      .max(100_000, "Batas minimum melebihi batas maksimum.")
+      .optional(),
   })
   .refine((data) => Boolean(data.id || data.sku), {
     message: "Sertakan id atau sku barang.",
   })
-  .refine((data) => data.deltaQty !== undefined || data.stockQty !== undefined, {
-    message: "Sertakan deltaQty atau stockQty.",
-  });
+  .refine(
+    (data) =>
+      data.deltaQty !== undefined ||
+      data.stockQty !== undefined ||
+      data.lowStockThreshold !== undefined,
+    {
+      message: "Sertakan deltaQty, stockQty, atau lowStockThreshold.",
+    },
+  );
 
 export async function GET(req: NextRequest) {
   const { workspaceId, applyCookie } = resolveWorkspace(req);
@@ -64,7 +77,7 @@ export async function PATCH(req: NextRequest) {
 
     await ensureWorkspaceSeeded(workspaceId);
     const db = await getDb();
-    const { id, sku, deltaQty, stockQty } = parsed.data;
+    const { id, sku, deltaQty, stockQty, lowStockThreshold } = parsed.data;
     const whereClause = and(
       eq(inventoryItems.workspaceId, workspaceId),
       id ? eq(inventoryItems.id, id) : eq(inventoryItems.sku, sku!),
@@ -91,17 +104,24 @@ export async function PATCH(req: NextRequest) {
       const rev = await getCurrentRevision(workspaceId);
       const nextRev = rev + 1;
 
-      const updateStmt =
-        stockQty !== undefined
-          ? {
-              sql: `UPDATE inventory_items SET stock_qty = ? WHERE id = ? AND workspace_id = ?`,
-              params: [stockQty, existing.id, workspaceId],
-            }
-          : {
-              // Rely on trg_inventory_non_negative to abort and roll back the entire batch on negative stock.
-              sql: `UPDATE inventory_items SET stock_qty = stock_qty + ? WHERE id = ? AND workspace_id = ?`,
-              params: [deltaQty ?? 0, existing.id, workspaceId],
-            };
+      const setClauses: string[] = [];
+      const setParams: Array<string | number | null> = [];
+      if (stockQty !== undefined) {
+        setClauses.push("stock_qty = ?");
+        setParams.push(stockQty);
+      } else if (deltaQty !== undefined) {
+        // Rely on trg_inventory_non_negative to abort and roll back the entire batch on negative stock.
+        setClauses.push("stock_qty = stock_qty + ?");
+        setParams.push(deltaQty);
+      }
+      if (lowStockThreshold !== undefined) {
+        setClauses.push("low_stock_threshold = ?");
+        setParams.push(lowStockThreshold);
+      }
+      const updateStmt = {
+        sql: `UPDATE inventory_items SET ${setClauses.join(", ")} WHERE id = ? AND workspace_id = ?`,
+        params: [...setParams, existing.id, workspaceId],
+      };
 
       try {
         const results = await executeAtomicBatch([

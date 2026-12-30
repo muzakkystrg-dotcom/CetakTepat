@@ -437,7 +437,8 @@ export function computeMinLeftMarginMm(
       continue;
     }
 
-    const clampedX = Math.max(0, itemMinX);
+    const maxXPt = fallbackWidthMm * PT_PER_MM;
+    const clampedX = Math.min(maxXPt, Math.max(0, itemMinX));
     if (clampedX < minXPt) {
       minXPt = clampedX;
     }
@@ -446,7 +447,7 @@ export function computeMinLeftMarginMm(
   if (!Number.isFinite(minXPt)) {
     return roundTo(fallbackWidthMm, 2);
   }
-  return roundTo(ptToMm(minXPt), 2);
+  return Math.min(fallbackWidthMm, Math.max(0, roundTo(ptToMm(minXPt), 2)));
 }
 
 export function computeMinLeftMarginFromRgba(
@@ -454,26 +455,71 @@ export function computeMinLeftMarginFromRgba(
   width: number,
   height: number,
   pageWidthMm: number,
+  mode: "full" | "content_band" = "full",
 ): number | null {
   if (width <= 0 || height <= 0 || pageWidthMm <= 0 || data.length < width * height * 4) {
     return null;
   }
 
+  const rowStart = mode === "content_band" ? Math.floor(height * 0.12) : 0;
+  const rowEnd = mode === "content_band" ? Math.ceil(height * 0.88) : height;
+  const bandHeight = Math.max(1, rowEnd - rowStart);
+
   for (let col = 0; col < width; col++) {
     let inkPixels = 0;
-    for (let row = 0; row < height; row++) {
-      const offset = (row * width + col) * 4;
-      const a = data[offset + 3];
-      if (a < 16) {
-        continue;
+    if (mode === "content_band") {
+      // Skip uniform solid backgrounds and full-height vertical decorative borders.
+      let firstR = -1;
+      let firstG = -1;
+      let firstB = -1;
+      let similarCount = 0;
+      let validRows = 0;
+      let darkCount = 0;
+      for (let row = rowStart; row < rowEnd; row++) {
+        const offset = (row * width + col) * 4;
+        const a = data[offset + 3];
+        if (a < 16) continue;
+        const r = data[offset];
+        const g = data[offset + 1];
+        const b = data[offset + 2];
+        validRows++;
+        if (firstR === -1) {
+          firstR = r;
+          firstG = g;
+          firstB = b;
+        }
+        if (
+          Math.abs(r - firstR) <= 12 &&
+          Math.abs(g - firstG) <= 12 &&
+          Math.abs(b - firstB) <= 12
+        ) {
+          similarCount++;
+        }
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        if (lum < 215) {
+          darkCount++;
+        }
       }
-      const r = data[offset];
-      const g = data[offset + 1];
-      const b = data[offset + 2];
-      if (r < 240 || g < 240 || b < 240) {
-        inkPixels++;
-        if (inkPixels >= 3) {
-          return roundTo((col / width) * pageWidthMm, 2);
+      if (validRows === 0) continue;
+      if (similarCount / validRows >= 0.85) continue;
+      if (darkCount >= Math.min(8, Math.max(3, Math.floor(bandHeight * 0.04)))) {
+        return Math.min(pageWidthMm, Math.max(0, roundTo((col / width) * pageWidthMm, 2)));
+      }
+    } else {
+      for (let row = rowStart; row < rowEnd; row++) {
+        const offset = (row * width + col) * 4;
+        const a = data[offset + 3];
+        if (a < 16) {
+          continue;
+        }
+        const r = data[offset];
+        const g = data[offset + 1];
+        const b = data[offset + 2];
+        if (r < 240 || g < 240 || b < 240) {
+          inkPixels++;
+          if (inkPixels >= 3) {
+            return Math.min(pageWidthMm, Math.max(0, roundTo((col / width) * pageWidthMm, 2)));
+          }
         }
       }
     }
@@ -692,8 +738,9 @@ export async function inspectPdfInBrowser(
         targetWidth,
         targetHeight,
         widthMm,
+        hasVisibleText ? "content_band" : "full",
       );
-      const leftMarginMm = hasVisibleText
+      const rawLeftMarginMm = hasVisibleText
         ? (() => {
             const textMarginMm = computeMinLeftMarginMm(
               textItems,
@@ -705,6 +752,7 @@ export async function inspectPdfInBrowser(
               : textMarginMm;
           })()
         : (rgbaMarginMm ?? widthMm);
+      const leftMarginMm = Math.min(widthMm, Math.max(0, rawLeftMarginMm));
       const marginRisk = leftMarginMm < MARGIN_THRESHOLD_MM;
       if (marginRisk) {
         marginRiskPages.push(pageNumber);

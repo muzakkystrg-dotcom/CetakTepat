@@ -34,6 +34,8 @@ export interface SimulateScheduleParams {
   bindingType: BindingType;
   isRush: boolean;
   convertAccidentalColorToBw?: boolean;
+  copies?: number;
+  splitPaperTrays?: boolean;
   existingJobs: MachineJobRecord[];
   existingOrders: ExistingQueuedOrder[];
   now: Date;
@@ -94,11 +96,16 @@ function buildNewOrderSubJobs(
   colorStartMs: number,
   bindTailMs: number,
   nowMs: number,
+  copies = 1,
+  splitPaperTrays = false,
 ): { plan: MachineSubJobPlan[]; finishMs: number } {
+  const safeCopies = Math.max(1, Math.min(100, Math.round(copies)));
   const bwPages: number[] = [];
   const bwSizes: string[] = [];
+  const bwPagesBySize = new Map<string, number[]>();
   const colorPages: number[] = [];
   const colorSizes: string[] = [];
+  const colorPagesBySize = new Map<string, number[]>();
   const allPages: number[] = [];
   const allSizes: string[] = [];
 
@@ -111,9 +118,15 @@ function buildNewOrderSubJobs(
     if (treatAsBw) {
       bwPages.push(page.pageNumber);
       bwSizes.push(page.paperSize);
+      const list = bwPagesBySize.get(page.paperSize) ?? [];
+      list.push(page.pageNumber);
+      bwPagesBySize.set(page.paperSize, list);
     } else {
       colorPages.push(page.pageNumber);
       colorSizes.push(page.paperSize);
+      const list = colorPagesBySize.get(page.paperSize) ?? [];
+      list.push(page.pageNumber);
+      colorPagesBySize.set(page.paperSize, list);
     }
   }
 
@@ -133,54 +146,103 @@ function buildNewOrderSubJobs(
   let bwEndMs = bwStartMs;
   let colorEndMs = colorStartMs;
   const bindDeps: MachineType[] = [];
+  const paperOrder = ["A4", "F4", "LETTER", "OTHER"];
 
   if (bwCount > 0) {
-    const duration = Math.max(
-      1,
-      Math.ceil(bwCount / MACHINE_SPEEDS.BW_PAGES_PER_MIN),
-    );
-    bwEndMs = addMinutes(bwStartMs, duration);
-    plan.push({
-      machineType: "BW_PRINTER",
-      pageRanges:
-        bwPages.length > 0 ? compressPageRanges(bwPages) : `1-${bwCount}`,
-      paperSize:
-        bwSizes.length > 0
-          ? summarizePaperSizes(bwSizes)
-          : summarizePaperSizes(inspection.paperSizes),
-      estimatedMinutes: duration,
-      startAt: toIso(bwStartMs),
-      endAt: toIso(bwEndMs),
-      isDelayed: false,
-    });
+    if (splitPaperTrays && bwPagesBySize.size > 1) {
+      const sortedSizes = Array.from(bwPagesBySize.keys()).sort(
+        (a, b) => paperOrder.indexOf(a) - paperOrder.indexOf(b),
+      );
+      for (const size of sortedSizes) {
+        const sizePages = bwPagesBySize.get(size) ?? [];
+        const duration = Math.max(
+          1,
+          Math.ceil((sizePages.length * safeCopies) / MACHINE_SPEEDS.BW_PAGES_PER_MIN),
+        );
+        const startMs = bwEndMs;
+        bwEndMs = addMinutes(startMs, duration);
+        plan.push({
+          machineType: "BW_PRINTER",
+          pageRanges: compressPageRanges(sizePages),
+          paperSize: size,
+          estimatedMinutes: duration,
+          startAt: toIso(startMs),
+          endAt: toIso(bwEndMs),
+          isDelayed: false,
+        });
+      }
+    } else {
+      const duration = Math.max(
+        1,
+        Math.ceil((bwCount * safeCopies) / MACHINE_SPEEDS.BW_PAGES_PER_MIN),
+      );
+      bwEndMs = addMinutes(bwStartMs, duration);
+      plan.push({
+        machineType: "BW_PRINTER",
+        pageRanges:
+          bwPages.length > 0 ? compressPageRanges(bwPages) : `1-${bwCount}`,
+        paperSize:
+          bwSizes.length > 0
+            ? summarizePaperSizes(bwSizes)
+            : summarizePaperSizes(inspection.paperSizes),
+        estimatedMinutes: duration,
+        startAt: toIso(bwStartMs),
+        endAt: toIso(bwEndMs),
+        isDelayed: false,
+      });
+    }
     bindDeps.push("BW_PRINTER");
   }
 
   if (colorCount > 0) {
-    const duration = Math.max(
-      1,
-      Math.ceil(colorCount / MACHINE_SPEEDS.COLOR_PAGES_PER_MIN),
-    );
-    colorEndMs = addMinutes(colorStartMs, duration);
-    plan.push({
-      machineType: "COLOR_PRINTER",
-      pageRanges:
-        colorPages.length > 0
-          ? compressPageRanges(colorPages)
-          : `${bwCount + 1}-${bwCount + colorCount}`,
-      paperSize:
-        colorSizes.length > 0
-          ? summarizePaperSizes(colorSizes)
-          : summarizePaperSizes(inspection.paperSizes),
-      estimatedMinutes: duration,
-      startAt: toIso(colorStartMs),
-      endAt: toIso(colorEndMs),
-      isDelayed: false,
-    });
+    if (splitPaperTrays && colorPagesBySize.size > 1) {
+      const sortedSizes = Array.from(colorPagesBySize.keys()).sort(
+        (a, b) => paperOrder.indexOf(a) - paperOrder.indexOf(b),
+      );
+      for (const size of sortedSizes) {
+        const sizePages = colorPagesBySize.get(size) ?? [];
+        const duration = Math.max(
+          1,
+          Math.ceil((sizePages.length * safeCopies) / MACHINE_SPEEDS.COLOR_PAGES_PER_MIN),
+        );
+        const startMs = colorEndMs;
+        colorEndMs = addMinutes(startMs, duration);
+        plan.push({
+          machineType: "COLOR_PRINTER",
+          pageRanges: compressPageRanges(sizePages),
+          paperSize: size,
+          estimatedMinutes: duration,
+          startAt: toIso(startMs),
+          endAt: toIso(colorEndMs),
+          isDelayed: false,
+        });
+      }
+    } else {
+      const duration = Math.max(
+        1,
+        Math.ceil((colorCount * safeCopies) / MACHINE_SPEEDS.COLOR_PAGES_PER_MIN),
+      );
+      colorEndMs = addMinutes(colorStartMs, duration);
+      plan.push({
+        machineType: "COLOR_PRINTER",
+        pageRanges:
+          colorPages.length > 0
+            ? compressPageRanges(colorPages)
+            : `${bwCount + 1}-${bwCount + colorCount}`,
+        paperSize:
+          colorSizes.length > 0
+            ? summarizePaperSizes(colorSizes)
+            : summarizePaperSizes(inspection.paperSizes),
+        estimatedMinutes: duration,
+        startAt: toIso(colorStartMs),
+        endAt: toIso(colorEndMs),
+        isDelayed: false,
+      });
+    }
     bindDeps.push("COLOR_PRINTER");
   }
 
-  const bindDuration = BINDING_DURATION_MINUTES[bindingType];
+  const bindDuration = (BINDING_DURATION_MINUTES[bindingType] ?? 0) * safeCopies;
 
   if (bindDuration > 0) {
     // Do not leak bwStartMs when bwCount === 0 (or colorStartMs when colorCount === 0).
@@ -236,6 +298,8 @@ export function computeScheduleWithReplan(
     bindingType,
     isRush,
     convertAccidentalColorToBw = false,
+    copies = 1,
+    splitPaperTrays = false,
     existingJobs,
     existingOrders,
     now,
@@ -271,6 +335,8 @@ export function computeScheduleWithReplan(
     regularColorTail,
     regularBindTail,
     nowMs,
+    copies,
+    splitPaperTrays,
   );
 
   const newDeadlineMs = params.newOrderDeadlineAt
@@ -317,6 +383,8 @@ export function computeScheduleWithReplan(
     rushColorTail,
     rushBindTail,
     nowMs,
+    copies,
+    splitPaperTrays,
   );
   markSelfDelayed(rushNew.plan);
 
@@ -330,16 +398,18 @@ export function computeScheduleWithReplan(
   const jobsByOrder = new Map<string, MachineJobRecord[]>();
   const orderOldBounds = new Map<string, { firstStartMs: number; lastEndMs: number }>();
 
-  // H-4: Include IN_PROGRESS jobs in old bounds so orders with running prints + queued binding stay accurate.
+  // H-4 / SEC-M4: Guard non-finite timestamps so sort comparator stays strictly transitive.
   for (const job of activeJobs) {
-    const startMs = Date.parse(job.startAt);
-    const endMs = Date.parse(job.endAt);
+    const rawStartMs = Date.parse(job.startAt);
+    const rawEndMs = Date.parse(job.endAt);
+    const safeStartMs = Number.isFinite(rawStartMs) ? rawStartMs : Number.POSITIVE_INFINITY;
+    const safeEndMs = Number.isFinite(rawEndMs) ? rawEndMs : 0;
     const prev = orderOldBounds.get(job.orderId);
     if (!prev) {
-      orderOldBounds.set(job.orderId, { firstStartMs: startMs, lastEndMs: endMs });
+      orderOldBounds.set(job.orderId, { firstStartMs: safeStartMs, lastEndMs: safeEndMs });
     } else {
-      prev.firstStartMs = Math.min(prev.firstStartMs, startMs);
-      prev.lastEndMs = Math.max(prev.lastEndMs, endMs);
+      prev.firstStartMs = Math.min(prev.firstStartMs, safeStartMs);
+      prev.lastEndMs = Math.max(prev.lastEndMs, safeEndMs);
     }
   }
 
@@ -397,21 +467,25 @@ export function computeScheduleWithReplan(
   }
 
   for (const orderId of queuedOrderIds) {
-    const orderJobs = jobsByOrder.get(orderId) ?? [];
-    const bwJob = orderJobs.find((j) => j.machineType === "BW_PRINTER");
-    const colorJob = orderJobs.find((j) => j.machineType === "COLOR_PRINTER");
-    const bindJob = orderJobs.find((j) => j.machineType === "BINDING_STATION");
+    const orderJobs = (jobsByOrder.get(orderId) ?? []).sort((a, b) => {
+      const sa = Date.parse(a.startAt);
+      const sb = Date.parse(b.startAt);
+      return (Number.isFinite(sa) ? sa : 0) - (Number.isFinite(sb) ? sb : 0);
+    });
+    const bwJobs = orderJobs.filter((j) => j.machineType === "BW_PRINTER");
+    const colorJobs = orderJobs.filter((j) => j.machineType === "COLOR_PRINTER");
+    const bindJobs = orderJobs.filter((j) => j.machineType === "BINDING_STATION");
 
     const updatesForOrder: ReplannedMachineJob[] = [];
     let ownBwEndMs = inProgressBwEnd.get(orderId) ?? 0;
     let ownColorEndMs = inProgressColorEnd.get(orderId) ?? 0;
     let newOrderEndMs = Math.max(ownBwEndMs, ownColorEndMs);
 
-    if (bwJob) {
+    for (const bwJob of bwJobs) {
       const startMs = rushBwTail;
       const endMs = addMinutes(startMs, bwJob.estimatedMinutes);
       rushBwTail = endMs;
-      ownBwEndMs = endMs;
+      ownBwEndMs = Math.max(ownBwEndMs, endMs);
       newOrderEndMs = Math.max(newOrderEndMs, endMs);
       updatesForOrder.push({
         id: bwJob.id,
@@ -423,11 +497,11 @@ export function computeScheduleWithReplan(
       });
     }
 
-    if (colorJob) {
+    for (const colorJob of colorJobs) {
       const startMs = rushColorTail;
       const endMs = addMinutes(startMs, colorJob.estimatedMinutes);
       rushColorTail = endMs;
-      ownColorEndMs = endMs;
+      ownColorEndMs = Math.max(ownColorEndMs, endMs);
       newOrderEndMs = Math.max(newOrderEndMs, endMs);
       updatesForOrder.push({
         id: colorJob.id,
@@ -439,7 +513,7 @@ export function computeScheduleWithReplan(
       });
     }
 
-    if (bindJob) {
+    for (const bindJob of bindJobs) {
       const startMs = Math.max(ownBwEndMs, ownColorEndMs, rushBindTail);
       const endMs = addMinutes(startMs, bindJob.estimatedMinutes);
       rushBindTail = endMs;
@@ -459,11 +533,9 @@ export function computeScheduleWithReplan(
     if (orderMeta) {
       const deadlineMs = Date.parse(orderMeta.deadlineAt);
       const stillLate = Number.isFinite(deadlineMs) && newOrderEndMs > deadlineMs;
-      // H-5: Keep isDelayed=true on every still-late job, while impactedOrders reports only newly worsened delays.
-      if (stillLate) {
-        for (const u of updatesForOrder) {
-          u.isDelayed = true;
-        }
+      // SEC-M4: Compute isDelayed per individual sub-job instead of flagging timely BW/Color jobs late.
+      for (const u of updatesForOrder) {
+        u.isDelayed = Number.isFinite(deadlineMs) && Date.parse(u.endAt) > deadlineMs;
       }
       if (stillLate && newOrderEndMs > oldEndMs) {
         const delayMinutes = Math.max(

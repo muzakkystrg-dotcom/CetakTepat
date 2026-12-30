@@ -1,15 +1,16 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { formatTimeWib, machineLabel, orderStatusLabel } from "@/lib/format";
 import type { MachineJobRecord, MachineType, OrderWithDetails } from "@/lib/types";
-import { AlertTriangle, Clock, Layers, Printer, Scissors } from "./Icons";
+import { AlertTriangle, CheckCircle2, Clock, Layers, Play, Printer, Scissors } from "./Icons";
 
 interface QueueBoardProps {
   machineJobs: MachineJobRecord[];
   orders: OrderWithDetails[];
   serverTime: string;
   onSelectOrder: (orderId: string) => void;
+  onUpdateJobStatus: (jobId: string, status: "IN_PROGRESS" | "COMPLETED") => Promise<void>;
   onOpenAudit: () => void;
 }
 
@@ -52,8 +53,10 @@ export function QueueBoard({
   orders,
   serverTime,
   onSelectOrder,
+  onUpdateJobStatus,
   onOpenAudit,
 }: QueueBoardProps) {
+  const [updatingJobId, setUpdatingJobId] = useState<string | null>(null);
   const orderById = useMemo(() => {
     const map = new Map<string, OrderWithDetails>();
     for (const o of orders) map.set(o.id, o);
@@ -68,6 +71,23 @@ export function QueueBoard({
     [machineJobs],
   );
 
+  const nonCompletedJobs = useMemo(
+    () => activeJobs.filter((j) => j.status !== "COMPLETED"),
+    [activeJobs],
+  );
+
+  const handleJobTransition = async (
+    jobId: string,
+    status: "IN_PROGRESS" | "COMPLETED",
+  ) => {
+    setUpdatingJobId(jobId);
+    try {
+      await onUpdateJobStatus(jobId, status);
+    } finally {
+      setUpdatingJobId(null);
+    }
+  };
+
   const grouped = useMemo(() => {
     const map: Record<MachineType, MachineJobRecord[]> = {
       BW_PRINTER: [],
@@ -81,7 +101,7 @@ export function QueueBoard({
   }, [activeJobs]);
 
   const delayedOrderCount = new Set(
-    activeJobs.filter((j) => j.isDelayed).map((j) => j.orderId),
+    nonCompletedJobs.filter((j) => j.isDelayed).map((j) => j.orderId),
   ).size;
 
   const timelineWindow = useMemo(() => {
@@ -115,7 +135,7 @@ export function QueueBoard({
             Antrean 3 mesin
           </h1>
           <p className="mt-1 max-w-[65ch] text-xs text-[var(--color-muted-foreground)]">
-            Penjadwalan berbasis dependensi: Meja Jilid mulai setelah sub-job Printer BW dan Printer Warna selesai.
+            Penjadwalan berbasis dependensi: Meja Jilid mulai setelah tugas Printer BW dan Printer Warna selesai.
           </p>
         </div>
 
@@ -152,7 +172,7 @@ export function QueueBoard({
           <span className="font-medium tabular-nums">
             Ada <strong className="font-semibold">{awaitingOrders.length}</strong> order berstatus{" "}
             <strong className="font-semibold">{orderStatusLabel("AWAITING_APPROVAL")}</strong>{" "}
-            (belum masuk antrean mesin karena tertahan di gerbang Stop-Before-Print):{" "}
+            (belum masuk antrean mesin karena tertahan di Cek Sebelum Cetak):{" "}
             <strong className="mono font-semibold">
               {awaitingOrders.map((o) => o.orderCode).join(", ")}
             </strong>
@@ -330,69 +350,121 @@ export function QueueBoard({
                 ) : (
                   jobs.map((job) => {
                     const order = orderById.get(job.orderId);
+                    const isCompleted = job.status === "COMPLETED";
+                    const isRunning = job.status === "IN_PROGRESS";
                     return (
-                      <button
+                      <div
                         key={job.id}
-                        type="button"
-                        onClick={() => onSelectOrder(job.orderId)}
-                        className={`min-h-[44px] w-full rounded-[var(--radius-md)] border p-4 text-left transition-colors lg:min-h-0 ${
-                          job.isDelayed
-                            ? "border-[var(--color-destructive-border)] bg-[var(--color-destructive-surface-subtle)] hover:bg-[var(--color-destructive-soft)]/50"
-                            : "border-[var(--color-border)] bg-[var(--color-background)] hover:bg-[var(--color-muted)]/70"
+                        className={`rounded-[var(--radius-md)] border p-3.5 transition-colors ${
+                          isCompleted
+                            ? "border-[var(--color-border)] bg-[var(--color-background)]/60 opacity-65"
+                            : job.isDelayed
+                              ? "border-[var(--color-destructive-border)] bg-[var(--color-destructive-surface-subtle)]"
+                              : isRunning
+                                ? "border-[var(--color-primary)] bg-[var(--color-primary-soft)]/50"
+                                : "border-[var(--color-border)] bg-[var(--color-background)]"
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-2">
-                            <span className="mono text-xs font-bold text-[var(--color-primary)]">
-                              {job.orderCode ?? order?.orderCode ?? "-"}
-                            </span>
-                            {order?.isRush && (
-                              <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-destructive-soft)] px-2 py-0.5 text-xs font-bold text-[var(--color-destructive-ink)]">
-                                <Clock aria-hidden="true" className="h-3 w-3" />
-                                Kilat
+                        <button
+                          type="button"
+                          onClick={() => onSelectOrder(job.orderId)}
+                          className="min-h-[44px] w-full text-left lg:min-h-0"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 flex-wrap items-center gap-2">
+                              <span className="mono text-xs font-bold text-[var(--color-primary)]">
+                                {job.orderCode ?? order?.orderCode ?? "-"}
                               </span>
-                            )}
-                            {job.isDelayed && (
-                              <span className="inline-flex items-center rounded-[var(--radius-sm)] bg-[var(--color-destructive)] px-2 py-0.5 text-xs font-bold text-white">
-                                Telat
+                              {order?.isRush && !isCompleted && (
+                                <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-destructive-soft)] px-2 py-0.5 text-xs font-bold text-[var(--color-destructive-ink)]">
+                                  <Clock aria-hidden="true" className="h-3 w-3" />
+                                  Kilat
+                                </span>
+                              )}
+                              {job.isDelayed && !isCompleted && (
+                                <span className="inline-flex items-center rounded-[var(--radius-sm)] bg-[var(--color-destructive)] px-2 py-0.5 text-xs font-bold text-white">
+                                  Telat
+                                </span>
+                              )}
+                              {isRunning && (
+                                <span className="inline-flex items-center rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-2 py-0.5 text-xs font-bold text-white">
+                                  Sedang Dicetak
+                                </span>
+                              )}
+                              {isCompleted && (
+                                <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-success-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--color-success-ink)]">
+                                  <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
+                                  Selesai
+                                </span>
+                              )}
+                            </div>
+                            <span className="shrink-0 text-xs font-semibold text-[var(--color-secondary)] tabular-nums">
+                              {job.estimatedMinutes} menit
+                            </span>
+                          </div>
+
+                          <div className="mt-1 truncate text-[13px] font-semibold text-[var(--color-foreground)]">
+                            {job.customerName ?? order?.customerName ?? "Pelanggan Walk-in"}
+                          </div>
+
+                          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                            <span className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-card)] px-2 py-0.5 text-[var(--color-secondary)]">
+                              Hal. <span className="mono font-medium">{job.pageRanges}</span>
+                            </span>
+                            <span className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-card)] px-2 py-0.5 text-[var(--color-secondary)]">
+                              Tray {job.paperSize === "LETTER" ? "Letter" : job.paperSize === "OTHER" ? "Lainnya" : job.paperSize}
+                            </span>
+                          </div>
+
+                          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] pt-2 text-xs">
+                            <span className="font-medium text-[var(--color-foreground)] tabular-nums">
+                              {formatTimeWib(job.startAt)} - {formatTimeWib(job.endAt)} WIB
+                            </span>
+                            {col.type === "BINDING_STATION" && (
+                              <span className="rounded-[var(--radius-sm)] bg-[var(--color-accent-soft)] px-2 py-0.5 font-semibold text-[var(--color-accent-ink)]">
+                                Menunggu BW &amp; Warna
                               </span>
                             )}
                           </div>
-                          <span className="text-xs font-semibold text-[var(--color-secondary)] tabular-nums">
-                            {job.estimatedMinutes} menit
-                          </span>
-                        </div>
 
-                        <div className="mt-1 truncate text-[13px] font-semibold text-[var(--color-foreground)]">
-                          {job.customerName ?? order?.customerName ?? "Pelanggan sintetis"}
-                        </div>
-
-                        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                          <span className="rounded-[var(--radius-sm)] bg-[var(--color-card)] px-2 py-0.5 text-[var(--color-secondary)] border border-[var(--color-border)]">
-                            Hal. <span className="mono font-medium">{job.pageRanges}</span>
-                          </span>
-                          <span className="rounded-[var(--radius-sm)] bg-[var(--color-card)] px-2 py-0.5 text-[var(--color-secondary)] border border-[var(--color-border)]">
-                            {job.paperSize}
-                          </span>
-                        </div>
-
-                        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] pt-2 text-xs">
-                          <span className="font-medium text-[var(--color-foreground)] tabular-nums">
-                            {formatTimeWib(job.startAt)} - {formatTimeWib(job.endAt)} WIB
-                          </span>
-                          {col.type === "BINDING_STATION" && (
-                            <span className="rounded-[var(--radius-sm)] bg-[var(--color-accent-soft)] px-2 py-0.5 font-semibold text-[var(--color-accent-ink)]">
-                              Menunggu BW &amp; Warna
-                            </span>
+                          {order?.deadlineAt && (
+                            <div className="mt-1 text-xs text-[var(--color-muted-foreground)] tabular-nums">
+                              Deadline: {formatTimeWib(order.deadlineAt)} WIB
+                            </div>
                           )}
-                        </div>
+                        </button>
 
-                        {order?.deadlineAt && (
-                          <div className="mt-1 text-xs text-[var(--color-muted-foreground)] tabular-nums">
-                            Deadline: {formatTimeWib(order.deadlineAt)} WIB
+                        {!isCompleted && (
+                          <div className="mt-2.5 flex justify-end gap-2 border-t border-[var(--color-border)] pt-2.5">
+                            {job.status === "QUEUED" && (
+                              <button
+                                type="button"
+                                disabled={updatingJobId === job.id}
+                                onClick={() => {
+                                  void handleJobTransition(job.id, "IN_PROGRESS");
+                                }}
+                                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-primary)] bg-[var(--color-card)] px-3 py-1.5 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary-soft)] disabled:opacity-50 lg:min-h-[32px]"
+                              >
+                                <Play aria-hidden="true" className="h-3.5 w-3.5" />
+                                {updatingJobId === job.id ? "..." : "Mulai Cetak"}
+                              </button>
+                            )}
+                            {job.status === "IN_PROGRESS" && (
+                              <button
+                                type="button"
+                                disabled={updatingJobId === job.id}
+                                onClick={() => {
+                                  void handleJobTransition(job.id, "COMPLETED");
+                                }}
+                                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--color-success)] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:opacity-90 disabled:opacity-50 lg:min-h-[32px]"
+                              >
+                                <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5" />
+                                {updatingJobId === job.id ? "..." : "Tandai Selesai"}
+                              </button>
+                            )}
                           </div>
                         )}
-                      </button>
+                      </div>
                     );
                   })
                 )}

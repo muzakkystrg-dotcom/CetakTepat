@@ -149,18 +149,20 @@ export function PagePreviewModal({
           <div className="mx-auto flex w-fit max-w-full flex-col items-center">
             {highResUrl ? (
               <>
-                <div className="relative h-6 w-full">
-                  <span
-                    style={{ left: `${lineLeftPct}%` }}
-                    className={`mono absolute bottom-1 whitespace-nowrap rounded-[var(--radius-sm)] px-2 py-0.5 text-[11px] font-semibold text-white ${
-                      isMarginAlert
-                        ? "bg-[var(--color-destructive)]"
-                        : "bg-[var(--color-primary)]"
-                    }`}
-                  >
-                    Batas 15mm
-                  </span>
-                </div>
+                {bindingEnabled && (
+                  <div className="relative h-6 w-full">
+                    <span
+                      style={{ left: `${lineLeftPct}%` }}
+                      className={`mono absolute bottom-1 whitespace-nowrap rounded-[var(--radius-sm)] px-2 py-0.5 text-[11px] font-semibold text-white ${
+                        isMarginAlert
+                          ? "bg-[var(--color-destructive)]"
+                          : "bg-[var(--color-primary)]"
+                      }`}
+                    >
+                      Batas 15mm
+                    </span>
+                  </div>
+                )}
                 <div className="relative inline-block overflow-hidden border border-[var(--color-border)] bg-[var(--color-card)]">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
@@ -170,16 +172,18 @@ export function PagePreviewModal({
                     height={Math.round(page.heightMm || 297)}
                     className="block h-auto max-h-[58vh] w-auto max-w-full bg-[var(--color-card)]"
                   />
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute top-0 bottom-0"
-                    style={{
-                      left: `${lineLeftPct}%`,
-                      borderLeft: isMarginAlert
-                        ? "2px dashed var(--color-destructive)"
-                        : "1.5px dashed var(--color-margin-guide-safe)",
-                    }}
-                  />
+                  {bindingEnabled && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-0 bottom-0"
+                      style={{
+                        left: `${lineLeftPct}%`,
+                        borderLeft: isMarginAlert
+                          ? "2px dashed var(--color-destructive)"
+                          : "1.5px dashed var(--color-margin-guide-safe)",
+                      }}
+                    />
+                  )}
                 </div>
               </>
             ) : (

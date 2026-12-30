@@ -1,7 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { formatTimeWib, stripThumbnails } from "@/lib/format";
+import {
+  bindingLabel,
+  formatDateTimeWib,
+  formatRupiah,
+  formatTimeWib,
+  paymentStatusLabel,
+  printModeLabel,
+  stripThumbnails,
+} from "@/lib/format";
 import type {
   DashboardState,
   DemoScenarioMeta,
@@ -9,6 +17,7 @@ import type {
   InventoryItemRecord,
   OrderWithDetails,
   PageInspection,
+  PaymentStatus,
   PdfInspectionResult,
   PricingRuleRecord,
   QueueConflictPayload,
@@ -43,6 +52,8 @@ const DEFAULT_FORM: AuditFormState = {
   customerPhone: "",
   bindingType: "NONE",
   coverColor: "NONE",
+  copies: 1,
+  printMode: "SINGLE_SIDED",
   isRush: false,
   deadlineMinutesFromNow: 60,
   customerNote: "",
@@ -53,6 +64,8 @@ const BLANK_UPLOAD_FORM: AuditFormState = {
   customerPhone: "",
   bindingType: "NONE",
   coverColor: "NONE",
+  copies: 1,
+  printMode: "SINGLE_SIDED",
   isRush: false,
   deadlineMinutesFromNow: 60,
   customerNote: "",
@@ -208,6 +221,9 @@ export function CetakTepatApp() {
   const [isCommitting, setIsCommitting] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [confirmHoldOpen, setConfirmHoldOpen] = useState(false);
+  const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
+  const [printingOrder, setPrintingOrder] = useState<OrderWithDetails | null>(null);
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [waPreview, setWaPreview] = useState<WaNotificationRecord | null>(null);
@@ -231,7 +247,7 @@ export function CetakTepatApp() {
 
   useEffect(() => {
     if (!toast || toast.retry) return;
-    const timer = window.setTimeout(() => setToast(null), 5000);
+    const timer = window.setTimeout(() => setToast(null), 3000);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
@@ -349,14 +365,16 @@ export function CetakTepatApp() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             inspection: stripThumbnails(inspection),
-            customerName: formInput.customerName.trim() || "Pelanggan Sintetis",
-            customerPhone: formInput.customerPhone.trim() || "0812-0000-0199",
+            customerName: formInput.customerName.trim() || "Pelanggan Walk-in",
+            customerPhone: formInput.customerPhone.trim() || "-",
             bindingType: formInput.bindingType,
             coverColor: formInput.coverColor,
+            copies: Math.min(100, Math.max(1, Math.round(formInput.copies || 1))),
+            printMode: formInput.printMode,
             isRush: formInput.isRush,
             deadlineMinutesFromNow: Math.min(
-              720,
-              Math.max(15, Math.round(formInput.deadlineMinutesFromNow || 60)),
+              10080,
+              Math.max(5, Math.round(formInput.deadlineMinutesFromNow || 60)),
             ),
             customerNote: formInput.customerNote,
             scenarioId,
@@ -398,8 +416,9 @@ export function CetakTepatApp() {
           autoScaleNarrowMargin:
             inspection.marginRiskPages.length > 0 && formInput.bindingType !== "NONE",
           splitPaperTrays: inspection.hasMixedPaperSizes,
+          // SEC-C1: Initialize rushDecision from authoritative server order.isRush.
           rushDecision:
-            formInput.isRush || data.schedule?.hasConflict
+            data.order.isRush || data.schedule?.hasConflict
               ? data.schedule?.hasConflict
                 ? "HOLD_AND_WA"
                 : "ACCEPT_AND_PREEMPT"
@@ -411,7 +430,7 @@ export function CetakTepatApp() {
           setDecisions(nextDecisions);
           showToast(
             "info",
-            `Audit selesai untuk ${data.order.orderCode}. Menunggu keputusan operator di Cek Sebelum Cetak (HITL).`,
+            `Pemeriksaan selesai untuk ${data.order.orderCode}. Menunggu Cek Sebelum Cetak.`,
           );
         } else {
           showToast(
@@ -452,6 +471,8 @@ export function CetakTepatApp() {
         customerPhone: scenario.customerPhone,
         bindingType: scenario.bindingType,
         coverColor: scenario.coverColor,
+        copies: 1,
+        printMode: "SINGLE_SIDED",
         isRush: scenario.isRush,
         deadlineMinutesFromNow: scenario.deadlineMinutesFromNow,
         customerNote: scenario.customerNote,
@@ -680,6 +701,7 @@ export function CetakTepatApp() {
 
   const handleHold = useCallback(async () => {
     if (!activeOrder) return;
+    setConfirmHoldOpen(false);
     setIsCommitting(true);
     try {
       const sanitizedDecisions = sanitizeDecisionsForOrder(
@@ -696,9 +718,7 @@ export function CetakTepatApp() {
         decisions: HitlDecisions;
         expectedQueueVersion?: string;
       } = {
-        reason:
-          sanitizedDecisions.overrideReason ||
-          "Operator menahan order untuk konfirmasi mahasiswa via WA.",
+        reason: sanitizedDecisions.overrideReason || "",
         decisions: sanitizedDecisions,
       };
       if (typeof expectedVersion === "string" && expectedVersion.length > 0) {
@@ -735,8 +755,7 @@ export function CetakTepatApp() {
         return next;
       });
       navigate("audit", data.order.id, true);
-      showToast("info", `Order ${data.order.orderCode} ditahan. Stok dan antrean tidak diubah.`);
-      if (data.waNotification) setWaPreview(data.waNotification);
+      showToast("info", `Order ${data.order.orderCode} ditahan. Draf pesan WA siap dibuka.`);
     } catch (err) {
       showToast(
         "error",
@@ -750,11 +769,39 @@ export function CetakTepatApp() {
     }
   }, [activeInspection, activeOrder, applyQueueConflict, decisions, navigate, orderQueueVersions, showToast]);
 
+  const handleCancelOrder = useCallback(async () => {
+    if (!activeOrder) return;
+    setConfirmCancelOpen(false);
+    setIsCommitting(true);
+    try {
+      const res = await fetch(`/api/orders/${activeOrder.id}/cancel`, {
+        method: "POST",
+      });
+      const data = (await res.json()) as {
+        order?: OrderWithDetails;
+        state?: DashboardState;
+        error?: string;
+      };
+      if (!res.ok || !data.order || !data.state) {
+        throw new Error(humanizeRequestError("Pembatalan order", data.error));
+      }
+      setDashboard(data.state);
+      showToast("info", `Order ${data.order.orderCode} dibatalkan.`);
+    } catch (err) {
+      showToast("error", humanizeCaughtError("membatalkan order", err));
+    } finally {
+      setIsCommitting(false);
+    }
+  }, [activeOrder, showToast]);
+
   const handleConfirmResetDemo = useCallback(async () => {
     setIsResetting(true);
     try {
       const res = await fetch("/api/demo/reset", { method: "POST" });
-      if (!res.ok) throw new Error("Gagal mereset data demo.");
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(humanizeRequestError("Reset data demo", errData?.error));
+      }
       const fresh = (await res.json()) as DashboardState;
       setDashboard(fresh);
       setActiveInspection(null);
@@ -772,6 +819,7 @@ export function CetakTepatApp() {
       navigate("audit", null);
       showToast("success", "Data demo berhasil dikembalikan ke kondisi awal.");
     } catch (err) {
+      setConfirmResetOpen(false);
       showToast(
         "error",
         humanizeCaughtError("mereset data demo", err),
@@ -830,8 +878,29 @@ export function CetakTepatApp() {
     [dashboard, showToast],
   );
 
+  const handleUpdateThreshold = useCallback(
+    async (item: InventoryItemRecord, lowStockThreshold: number): Promise<boolean> => {
+      try {
+        const res = await fetch("/api/inventory", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sku: item.sku, lowStockThreshold }),
+        });
+        const data = (await res.json()) as { state: DashboardState; error?: string };
+        if (!res.ok) throw new Error(humanizeRequestError("Pembaruan batas stok", data.error));
+        setDashboard(data.state);
+        showToast("success", `Batas minimum ${item.name} diatur ke ${lowStockThreshold}.`);
+        return true;
+      } catch (err) {
+        showToast("error", humanizeCaughtError(`memperbarui batas ${item.name}`, err));
+        return false;
+      }
+    },
+    [showToast],
+  );
+
   const handleUpdatePrice = useCallback(
-    async (rule: PricingRuleRecord, unitPrice: number) => {
+    async (rule: PricingRuleRecord, unitPrice: number): Promise<boolean> => {
       try {
         const res = await fetch("/api/pricing", {
           method: "PATCH",
@@ -842,6 +911,7 @@ export function CetakTepatApp() {
         if (!res.ok) throw new Error(humanizeRequestError("Pembaruan tarif", data.error));
         setDashboard(data.state);
         showToast("success", `Tarif ${rule.label} diperbarui.`);
+        return true;
       } catch (err) {
         showToast(
           "error",
@@ -850,10 +920,63 @@ export function CetakTepatApp() {
             void handleUpdatePrice(rule, unitPrice);
           },
         );
+        return false;
       }
     },
     [showToast],
   );
+
+  const handleUpdateJobStatus = useCallback(
+    async (jobId: string, status: "IN_PROGRESS" | "COMPLETED") => {
+      try {
+        const res = await fetch(`/api/machine-jobs/${jobId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status }),
+        });
+        const data = (await res.json()) as { state?: DashboardState; error?: string };
+        if (!res.ok || !data.state) {
+          throw new Error(humanizeRequestError("Pembaruan status tugas", data.error));
+        }
+        setDashboard(data.state);
+        showToast(
+          "success",
+          status === "IN_PROGRESS" ? "Tugas cetak dimulai." : "Tugas cetak ditandai selesai.",
+        );
+      } catch (err) {
+        showToast("error", humanizeCaughtError("memperbarui status tugas cetak", err));
+      }
+    },
+    [showToast],
+  );
+
+  const handleUpdatePaymentStatus = useCallback(
+    async (orderId: string, paymentStatus: PaymentStatus) => {
+      try {
+        const res = await fetch(`/api/orders/${orderId}/payment`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ paymentStatus }),
+        });
+        const data = (await res.json()) as { state?: DashboardState; error?: string };
+        if (!res.ok || !data.state) {
+          throw new Error(humanizeRequestError("Pembaruan status bayar", data.error));
+        }
+        setDashboard(data.state);
+        showToast("success", `Status pembayaran: ${paymentStatusLabel(paymentStatus)}.`);
+      } catch (err) {
+        showToast("error", humanizeCaughtError("memperbarui status pembayaran", err));
+      }
+    },
+    [showToast],
+  );
+
+  const handlePrintReceipt = useCallback((order: OrderWithDetails) => {
+    setPrintingOrder(order);
+    window.setTimeout(() => {
+      window.print();
+    }, 80);
+  }, []);
 
   const handleSelectOrder = useCallback(
     (orderId: string) => {
@@ -907,6 +1030,8 @@ export function CetakTepatApp() {
         customerPhone: order.customerPhone,
         bindingType: order.bindingType,
         coverColor: order.coverColor,
+        copies: order.copies ?? 1,
+        printMode: order.printMode ?? "SINGLE_SIDED",
         isRush: order.isRush,
         deadlineMinutesFromNow: 60,
         customerNote: order.customerNote,
@@ -934,9 +1059,15 @@ export function CetakTepatApp() {
 
   // Global keyboard shortcuts: 1/2/3 tabs, Ctrl/Cmd+Enter run audit
   const isDialogOpenRef = useRef(false);
-  isDialogOpenRef.current = Boolean(
-    waPreview || previewPage || confirmResetOpen || traceDrawerOpen,
+  const anyOverlayOpen = Boolean(
+    waPreview ||
+      previewPage ||
+      confirmResetOpen ||
+      confirmHoldOpen ||
+      confirmCancelOpen ||
+      traceDrawerOpen,
   );
+  isDialogOpenRef.current = anyOverlayOpen;
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -993,7 +1124,8 @@ export function CetakTepatApp() {
   const activeJobCount =
     dashboard?.machineJobs.filter((j) => j.status !== "CANCELLED").length ?? 0;
 
-  const politeToast = toast && toast.kind !== "error" ? toast : null;
+  const politeToast =
+    !anyOverlayOpen && toast && toast.kind !== "error" ? toast : null;
   const errorToast = toast && toast.kind === "error" ? toast : null;
   const hasMobileActionDock =
     activeTab === "audit" && activeOrder?.status === "AWAITING_APPROVAL";
@@ -1014,8 +1146,8 @@ export function CetakTepatApp() {
         onResetDemo={() => setConfirmResetOpen(true)}
       />
 
-      {/* Floating toast live regions (zero layout push) */}
-      <div className="pointer-events-none fixed inset-x-3 top-[60px] z-40 space-y-2 sm:inset-x-auto sm:top-auto sm:right-5 sm:bottom-5 sm:w-full sm:max-w-md">
+      {/* R2-01: Top-center compact floating toast overlay at z-[60] */}
+      <div className="pointer-events-none fixed top-[56px] left-1/2 z-[60] w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 space-y-2 sm:top-3">
         <div role="status" aria-live="polite" aria-atomic="true">
           {politeToast && (
             <div
@@ -1145,7 +1277,10 @@ export function CetakTepatApp() {
                 onNewOrder={handleNewOrder}
                 onReviseOrder={handleReviseOrder}
                 onApprove={handleApprove}
-                onHold={handleHold}
+                onHold={() => setConfirmHoldOpen(true)}
+                onCancelOrder={() => setConfirmCancelOpen(true)}
+                onUpdatePaymentStatus={handleUpdatePaymentStatus}
+                onPrintReceipt={handlePrintReceipt}
                 onOpenPagePreview={setPreviewPage}
                 onOpenWa={setWaPreview}
                 onJumpToQueue={() => handleTabChange("queue")}
@@ -1159,6 +1294,7 @@ export function CetakTepatApp() {
                 orders={dashboard.orders}
                 serverTime={dashboard.serverTime}
                 onSelectOrder={handleSelectOrder}
+                onUpdateJobStatus={handleUpdateJobStatus}
                 onOpenAudit={() => handleTabChange("audit")}
               />
             )}
@@ -1170,7 +1306,10 @@ export function CetakTepatApp() {
                 orders={dashboard.orders}
                 waNotifications={dashboard.waNotifications}
                 onRestock={handleRestock}
+                onUpdateThreshold={handleUpdateThreshold}
                 onUpdatePrice={handleUpdatePrice}
+                onUpdatePaymentStatus={handleUpdatePaymentStatus}
+                onPrintReceipt={handlePrintReceipt}
                 onOpenWa={setWaPreview}
                 onSelectOrder={handleSelectOrder}
                 onOpenAudit={() => handleTabChange("audit")}
@@ -1209,6 +1348,32 @@ export function CetakTepatApp() {
       />
 
       <ConfirmDialog
+        isOpen={confirmHoldOpen}
+        title={`Tahan order ${activeOrder?.orderCode ?? ""}?`}
+        description="Stok dan antrean mesin tidak diubah, dan draf pesan WhatsApp untuk konfirmasi pelanggan akan disiapkan."
+        confirmLabel="Tahan & Siapkan WA"
+        cancelLabel="Kembali"
+        isBusy={isCommitting}
+        onConfirm={() => {
+          void handleHold();
+        }}
+        onClose={() => setConfirmHoldOpen(false)}
+      />
+
+      <ConfirmDialog
+        isOpen={confirmCancelOpen}
+        title={`Batalkan order ${activeOrder?.orderCode ?? ""}?`}
+        description="Status order akan diubah menjadi Ditolak/Dibatalkan. Stok bahan dan antrean mesin tetap tidak berubah."
+        confirmLabel="Batalkan Order"
+        cancelLabel="Kembali"
+        isBusy={isCommitting}
+        onConfirm={() => {
+          void handleCancelOrder();
+        }}
+        onClose={() => setConfirmCancelOpen(false)}
+      />
+
+      <ConfirmDialog
         isOpen={confirmResetOpen}
         title="Reset semua data demo?"
         description="Seluruh order, antrean 3 mesin, stok bahan, tarif cetak, dan log simulasi WhatsApp akan dikembalikan ke data awal demo. Tindakan ini tidak dapat dibatalkan."
@@ -1220,6 +1385,50 @@ export function CetakTepatApp() {
         }}
         onClose={() => setConfirmResetOpen(false)}
       />
+
+      {/* F-4: Print-only receipt summary */}
+      {printingOrder && (
+        <div className="print-receipt-only hidden font-sans text-xs">
+          <div className="border-b border-black pb-2 text-center">
+            <div className="text-base font-bold">CetakTepat</div>
+            <div>Struk Ringkasan Pesanan</div>
+          </div>
+          <div className="mt-2 space-y-1">
+            <div>
+              Kode: <strong className="mono">{printingOrder.orderCode}</strong>
+            </div>
+            <div>Pelanggan: {printingOrder.customerName}</div>
+            <div>File: {printingOrder.fileName}</div>
+            <div>
+              Rincian: {printingOrder.pageCount} hal. x {printingOrder.copies ?? 1} (
+              {printModeLabel(printingOrder.printMode)}) · {bindingLabel(printingOrder.bindingType)}
+            </div>
+            <div>Target Ambil: {formatDateTimeWib(printingOrder.deadlineAt)}</div>
+            <div>Status Bayar: {paymentStatusLabel(printingOrder.paymentStatus)}</div>
+          </div>
+          <div className="mt-3 border-t border-black pt-2 space-y-1">
+            {printingOrder.savingsAmount > 0 && (
+              <div className="flex justify-between">
+                <span>Harga Standar</span>
+                <span>{formatRupiah(printingOrder.quoteStandard)}</span>
+              </div>
+            )}
+            {printingOrder.savingsAmount > 0 && (
+              <div className="flex justify-between">
+                <span>Penghematan</span>
+                <span>-{formatRupiah(printingOrder.savingsAmount)}</span>
+              </div>
+            )}
+            <div className="flex justify-between text-sm font-bold">
+              <span>Total Final</span>
+              <span>{formatRupiah(printingOrder.quoteFinal)}</span>
+            </div>
+          </div>
+          <div className="mt-3 border-t border-dashed border-black pt-2 text-center">
+            Terima kasih telah mencetak di CetakTepat.
+          </div>
+        </div>
+      )}
     </div>
   );
 }

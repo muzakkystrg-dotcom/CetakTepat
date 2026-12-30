@@ -30,6 +30,18 @@ const COLORS = {
   greenSoft: rgb(0.863, 0.988, 0.906), // #DCFCE7
 };
 
+function formatPaperSizeLabel(size: string): string {
+  return size
+    .split(/\s*\+\s*/)
+    .map((part) => {
+      const token = part.trim();
+      if (token === "LETTER") return "Letter";
+      if (token === "OTHER") return "Lainnya";
+      return token;
+    })
+    .join(" + ");
+}
+
 function safeText(input: string): string {
   // Standard Helvetica in pdf-lib uses WinAnsi encoding; normalize punctuation and strip unsupported glyphs.
   return input
@@ -61,7 +73,7 @@ function formatWibDateTime(iso: string): string {
     minute: "2-digit",
     hour12: false,
   }).format(date);
-  return `${formatted.replace(".", ":")} WIB`;
+  return `${formatted.replace(/\./g, ":")} WIB`;
 }
 
 function formatWibTime(iso: string): string {
@@ -75,7 +87,7 @@ function formatWibTime(iso: string): string {
     minute: "2-digit",
     hour12: false,
   }).format(date);
-  return `${formatted.replace(".", ":")} WIB`;
+  return `${formatted.replace(/\./g, ":")} WIB`;
 }
 
 function truncateWithEllipsis(
@@ -390,7 +402,7 @@ function drawMachineCard(
     });
 
     const otherCols = [
-      { label: "UKURAN KERTAS", value: safeText(job.paperSize), x: PAGE_MARGIN + 205, w: 100 },
+      { label: "UKURAN KERTAS", value: safeText(formatPaperSizeLabel(job.paperSize)), x: PAGE_MARGIN + 205, w: 100 },
       {
         label: "JADWAL (WIB)",
         value: `${formatWibTime(job.startAt)} - ${formatWibTime(job.endAt)}`,
@@ -541,8 +553,14 @@ export async function generateWorkTicketPdf(
   y = drawSectionTitle(page, "Ringkasan Pelanggan & Pesanan", y, bold);
 
   const paperSizes = Array.from(new Set(order.pages.map((p) => p.paperSize)));
-  const paperLabel = paperSizes.length > 0 ? paperSizes.join(" + ") : "A4";
+  const formattedPaperSizes = paperSizes.map(formatPaperSizeLabel);
+  const paperLabel = formattedPaperSizes.length > 0 ? formattedPaperSizes.join(" + ") : "A4";
   const hasMixedPapers = paperSizes.length > 1;
+  const copies = Math.max(1, order.copies ?? 1);
+  const printMode = order.printMode ?? "SINGLE_SIDED";
+  const modeLabel = printMode === "DUPLEX" ? "Bolak-Balik" : "1 Muka";
+  const physicalSheets =
+    (printMode === "DUPLEX" ? Math.ceil(order.pageCount / 2) : order.pageCount) * copies;
   const narrowPages = order.pages
     .filter((p) => p.marginRisk)
     .map((p) => p.pageNumber);
@@ -554,10 +572,11 @@ export async function generateWorkTicketPdf(
     .map((p) => p.pageNumber);
 
   const summaryRowsLeft: Array<[string, string]> = [
-    ["Pelanggan (Sintetis)", order.customerName],
+    ["Pelanggan", order.customerName],
     ["No. WhatsApp", order.customerPhone],
     ["Berkas PDF", order.fileName],
-    ["Jumlah & Kertas", `${order.pageCount} halaman (${paperLabel})`],
+    ["Jumlah & Kertas", `${order.pageCount} hal. x ${copies} (${paperLabel})`],
+    ["Mode & Lembar", `${modeLabel} | ${physicalSheets} lbr fisik`],
     ["Target Ambil", formatWibDateTime(order.deadlineAt)],
   ];
 
@@ -577,6 +596,7 @@ export async function generateWorkTicketPdf(
       "Penghematan",
       order.savingsAmount > 0 ? formatRupiah(order.savingsAmount) : "Rp0",
     ],
+    ["Status Bayar", order.paymentStatus === "PAID" ? "Lunas" : order.paymentStatus === "DP" ? "DP" : "Belum Bayar"],
   ];
 
   const summaryHeight = 104;
@@ -600,7 +620,7 @@ export async function generateWorkTicketPdf(
   });
 
   for (let i = 0; i < summaryRowsLeft.length; i++) {
-    const rowY = y - 16 - i * 18;
+    const rowY = y - 15 - i * 15.5;
     const [lk, lv] = summaryRowsLeft[i];
     const [rk, rv] = summaryRowsRight[i];
 
@@ -698,12 +718,6 @@ export async function generateWorkTicketPdf(
       p.colorType === "BW" ||
       (Boolean(hitl?.convertAccidentalColorToBw) && p.colorType === "ACCIDENTAL_COLOR"),
   );
-  const formatPaperSizeLabel = (size: string) => {
-    if (size === "LETTER") return "Letter";
-    if (size === "OTHER") return "Lainnya";
-    return size;
-  };
-  const formattedPaperSizes = paperSizes.map(formatPaperSizeLabel);
   const bwNormalPages = activeBwPages
     .filter((p) => !p.marginRisk)
     .map((p) => p.pageNumber);
@@ -728,10 +742,14 @@ export async function generateWorkTicketPdf(
           bwNotes.push(
             `Batch 1 (Skala 100%): hal. ${compressPageRanges(bwNormalPages)}.`,
           );
+          bwNotes.push(
+            `Batch 2 (WAJIB Auto-scale 94% geser kanan): hal. ${compressPageRanges(bwNarrowPages)}.`,
+          );
+        } else {
+          bwNotes.push(
+            `WAJIB Auto-scale 94% geser kanan: hal. ${compressPageRanges(bwNarrowPages)}.`,
+          );
         }
-        bwNotes.push(
-          `Batch 2 (WAJIB Auto-scale 94% geser kanan): hal. ${compressPageRanges(bwNarrowPages)}.`,
-        );
       } else {
         bwNotes.push(
           `Perhatian margin kiri < 15 mm pada hal. ${compressPageRanges(bwNarrowPages)} (auto-scale NONAKTIF sesuai keputusan operator).`,
@@ -808,10 +826,14 @@ export async function generateWorkTicketPdf(
         colorNotes.push(
           `Batch 1 warna (Skala 100%): hal. ${compressPageRanges(colorNormalPages)}.`,
         );
+        colorNotes.push(
+          `Batch 2 warna (WAJIB Auto-scale 94% geser kanan): hal. ${compressPageRanges(colorNarrowPages)}.`,
+        );
+      } else {
+        colorNotes.push(
+          `WAJIB Auto-scale 94% geser kanan (warna): hal. ${compressPageRanges(colorNarrowPages)}.`,
+        );
       }
-      colorNotes.push(
-        `Batch 2 warna (WAJIB Auto-scale 94% geser kanan): hal. ${compressPageRanges(colorNarrowPages)}.`,
-      );
     } else {
       colorNotes.push(
         `Perhatian margin kiri < 15 mm pada hal. warna ${compressPageRanges(colorNarrowPages)} (auto-scale NONAKTIF sesuai keputusan operator).`,

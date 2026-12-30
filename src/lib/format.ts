@@ -9,8 +9,10 @@ import type {
   MachineType,
   OrderStatus,
   PageInspection,
+  PaymentStatus,
   PdfInspectionResult,
   PricingRuleRecord,
+  PrintMode,
   QuoteBreakdown,
   QuoteLine,
 } from "./types";
@@ -33,7 +35,9 @@ export function formatTimeWib(iso: string): string {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
-  }).format(date);
+  })
+    .format(date)
+    .replace(/\./g, ":");
 }
 
 export function formatDateTimeWib(iso: string): string {
@@ -46,6 +50,16 @@ export function formatDateTimeWib(iso: string): string {
     year: "numeric",
   }).format(date);
   return `${datePart}, ${formatTimeWib(iso)} WIB`;
+}
+
+export function normalizeWaMePhone(phone: string): string {
+  let digits = phone.replace(/[^\d]/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (digits.startsWith("62")) digits = `62${digits.slice(2).replace(/^0+/, "")}`;
+  else if (digits.startsWith("0")) digits = `62${digits.slice(1).replace(/^0+/, "")}`;
+  else if (digits.startsWith("8")) digits = `62${digits}`;
+  return digits.length >= 8 ? digits : "";
 }
 
 export function formatDurationMs(ms: number): string {
@@ -176,14 +190,32 @@ function getPageUnitPrice(
     : (prices.BW_A4 ?? DEFAULT_PRICING.BW_A4);
 }
 
+export function printModeLabel(mode?: PrintMode): string {
+  return mode === "DUPLEX" ? "Bolak-Balik" : "1 Muka";
+}
+
+export function paymentStatusLabel(status?: PaymentStatus): string {
+  switch (status) {
+    case "PAID":
+      return "Lunas";
+    case "DP":
+      return "DP";
+    case "UNPAID":
+    default:
+      return "Belum Bayar";
+  }
+}
+
 export function computeLiveQuote(
   inspection: PdfInspectionResult,
   pricingRules: PricingRuleRecord[],
   bindingType: BindingType,
   isRush: boolean,
   convertAccidentalColorToBw: boolean,
+  options?: { copies?: number; printMode?: PrintMode },
 ): QuoteBreakdown {
   const prices = getPriceMap(pricingRules);
+  const copies = Math.max(1, Math.min(100, Math.round(options?.copies ?? 1)));
 
   let standardPagesTotal = 0;
   let ecoPagesTotal = 0;
@@ -219,39 +251,46 @@ export function computeLiveQuote(
     }
   }
 
-  let bindingFee = 0;
-  if (bindingType === "LAKBAN") bindingFee = prices.BINDING_LAKBAN ?? DEFAULT_PRICING.BINDING_LAKBAN;
-  if (bindingType === "SOFT_COVER") bindingFee = prices.BINDING_SOFT_COVER ?? DEFAULT_PRICING.BINDING_SOFT_COVER;
-  if (bindingType === "HARD_COVER") bindingFee = prices.BINDING_HARD_COVER ?? DEFAULT_PRICING.BINDING_HARD_COVER;
+  let unitBindingFee = 0;
+  if (bindingType === "STEPLES") unitBindingFee = prices.BINDING_STEPLES ?? DEFAULT_PRICING.BINDING_STEPLES;
+  if (bindingType === "LAKBAN") unitBindingFee = prices.BINDING_LAKBAN ?? DEFAULT_PRICING.BINDING_LAKBAN;
+  if (bindingType === "SPIRAL") unitBindingFee = prices.BINDING_SPIRAL ?? DEFAULT_PRICING.BINDING_SPIRAL;
+  if (bindingType === "SOFT_COVER") unitBindingFee = prices.BINDING_SOFT_COVER ?? DEFAULT_PRICING.BINDING_SOFT_COVER;
+  if (bindingType === "HARD_COVER") unitBindingFee = prices.BINDING_HARD_COVER ?? DEFAULT_PRICING.BINDING_HARD_COVER;
 
+  const bindingFee = unitBindingFee * copies;
   const rushFee = isRush ? (prices.RUSH_FEE ?? DEFAULT_PRICING.RUSH_FEE) : 0;
 
   const lines: QuoteLine[] = [];
   if (bwA4 > 0) {
+    const qty = bwA4 * copies;
     const unitPrice = prices.BW_A4 ?? DEFAULT_PRICING.BW_A4;
-    lines.push({ label: "Cetak BW A4/Lain", qty: bwA4, unitPrice, subtotal: bwA4 * unitPrice });
+    lines.push({ label: "Cetak BW A4/Lain", qty, unitPrice, subtotal: qty * unitPrice });
   }
   if (bwF4 > 0) {
+    const qty = bwF4 * copies;
     const unitPrice = prices.BW_F4 ?? DEFAULT_PRICING.BW_F4;
-    lines.push({ label: "Cetak BW F4/Folio", qty: bwF4, unitPrice, subtotal: bwF4 * unitPrice });
+    lines.push({ label: "Cetak BW F4/Folio", qty, unitPrice, subtotal: qty * unitPrice });
   }
   if (colorA4 > 0) {
+    const qty = colorA4 * copies;
     const unitPrice = prices.COLOR_A4 ?? DEFAULT_PRICING.COLOR_A4;
-    lines.push({ label: "Cetak Warna A4/Lain", qty: colorA4, unitPrice, subtotal: colorA4 * unitPrice });
+    lines.push({ label: "Cetak Warna A4/Lain", qty, unitPrice, subtotal: qty * unitPrice });
   }
   if (colorF4 > 0) {
+    const qty = colorF4 * copies;
     const unitPrice = prices.COLOR_F4 ?? DEFAULT_PRICING.COLOR_F4;
-    lines.push({ label: "Cetak Warna F4/Folio", qty: colorF4, unitPrice, subtotal: colorF4 * unitPrice });
+    lines.push({ label: "Cetak Warna F4/Folio", qty, unitPrice, subtotal: qty * unitPrice });
   }
   if (bindingFee > 0) {
-    lines.push({ label: bindingLabel(bindingType), qty: 1, unitPrice: bindingFee, subtotal: bindingFee });
+    lines.push({ label: bindingLabel(bindingType), qty: copies, unitPrice: unitBindingFee, subtotal: bindingFee });
   }
   if (rushFee > 0) {
     lines.push({ label: "Biaya Prioritas Kilat", qty: 1, unitPrice: rushFee, subtotal: rushFee });
   }
 
-  const standardTotal = standardPagesTotal + bindingFee + rushFee;
-  const ecoTotal = ecoPagesTotal + bindingFee + rushFee;
+  const standardTotal = standardPagesTotal * copies + bindingFee + rushFee;
+  const ecoTotal = ecoPagesTotal * copies + bindingFee + rushFee;
   const savingsAmount = Math.max(0, standardTotal - ecoTotal);
 
   return {
@@ -260,9 +299,9 @@ export function computeLiveQuote(
     savingsAmount,
     bindingFee,
     rushFee,
-    bwCount,
-    colorCount,
-    accidentalColorCount,
+    bwCount: bwCount * copies,
+    colorCount: colorCount * copies,
+    accidentalColorCount: accidentalColorCount * copies,
     lines,
   };
 }
@@ -271,7 +310,9 @@ export function computeLiveMachineSplit(
   inspection: PdfInspectionResult,
   bindingType: BindingType,
   convertAccidentalColorToBw: boolean,
+  copies = 1,
 ): { bwRanges: string; colorRanges: string; bwCount: number; colorCount: number; bindingMinutes: number } {
+  const safeCopies = Math.max(1, Math.min(100, Math.round(copies)));
   const bwPages: number[] = [];
   const colorPages: number[] = [];
 
@@ -286,9 +327,9 @@ export function computeLiveMachineSplit(
   return {
     bwRanges: compressPageRanges(bwPages),
     colorRanges: compressPageRanges(colorPages),
-    bwCount: bwPages.length,
-    colorCount: colorPages.length,
-    bindingMinutes: BINDING_DURATION_MINUTES[bindingType] ?? 0,
+    bwCount: bwPages.length * safeCopies,
+    colorCount: colorPages.length * safeCopies,
+    bindingMinutes: (BINDING_DURATION_MINUTES[bindingType] ?? 0) * safeCopies,
   };
 }
 

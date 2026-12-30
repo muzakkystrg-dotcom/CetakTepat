@@ -32,6 +32,7 @@ import type {
   MachineType,
   OrderWithDetails,
   PdfInspectionResult,
+  PrintMode,
   QueueConflictPayload,
   QuoteBreakdown,
   RiskItem,
@@ -80,6 +81,8 @@ export interface AuditAgentInput {
   customerPhone: string;
   bindingType: BindingType;
   coverColor: CoverColor;
+  copies?: number;
+  printMode?: PrintMode;
   isRush: boolean;
   deadlineMinutesFromNow?: number;
   deadlineAt?: string;
@@ -127,8 +130,9 @@ async function buildConflictPayload(params: {
   workspaceId: string;
   expectedQueueVersion: string;
   decisions: Partial<HitlDecisions>;
+  forHold?: boolean;
 }): Promise<QueueConflictPayload> {
-  const { orderId, workspaceId, expectedQueueVersion, decisions } = params;
+  const { orderId, workspaceId, expectedQueueVersion, decisions, forHold = false } = params;
   const db = await getDb();
   const [orderRow] = await db
     .select()
@@ -165,15 +169,26 @@ async function buildConflictPayload(params: {
   const inspection = buildInspectionFromOrderPages(orderRow.fileName, sortedPages);
   const bindingType = orderRow.bindingType as BindingType;
   const coverColor = orderRow.coverColor as CoverColor;
-  const sanitized = sanitizeHitlDecisions(decisions, {
-    accidentalColorPages: inspection.accidentalColorPages,
-    marginRiskPagesCount: inspection.marginRiskPages.length,
-    bindingType,
-    hasMixedPaperSizes: inspection.hasMixedPaperSizes,
-    isRush: orderRow.isRush,
-  });
+  const copies = Math.max(1, orderRow.copies ?? 1);
+  const printMode = (orderRow.printMode as PrintMode) ?? "SINGLE_SIDED";
+  const sanitized = sanitizeHitlDecisions(
+    forHold
+      ? {
+          ...decisions,
+          rushDecision: orderRow.isRush ? "HOLD_AND_WA" : null,
+        }
+      : decisions,
+    {
+      accidentalColorPages: inspection.accidentalColorPages,
+      marginRiskPagesCount: inspection.marginRiskPages.length,
+      bindingType,
+      hasMixedPaperSizes: inspection.hasMixedPaperSizes,
+      isRush: orderRow.isRush,
+    },
+  );
+  // SEC-H1: Keep /hold 409 quotes free of rushFee while still simulating orderRow.isRush schedule conflict.
   const effectivePreempt =
-    orderRow.isRush && sanitized.rushDecision === "ACCEPT_AND_PREEMPT";
+    !forHold && orderRow.isRush && sanitized.rushDecision === "ACCEPT_AND_PREEMPT";
 
   const quote = calculatePrintQuote(
     inspection,
@@ -181,6 +196,7 @@ async function buildConflictPayload(params: {
     bindingType,
     effectivePreempt,
     sanitized.convertAccidentalColorToBw,
+    { copies, printMode },
   );
   const invRecords: InventoryItemRecord[] = invRows.map((i) => ({
     ...i,
@@ -191,6 +207,7 @@ async function buildConflictPayload(params: {
     bindingType,
     coverColor,
     invRecords,
+    { copies, printMode },
   );
 
   const otherApprovedOrders = approvedOrderRows.filter((o) => o.id !== orderId);
@@ -207,8 +224,10 @@ async function buildConflictPayload(params: {
   const schedule = simulateMachineSchedule({
     inspection,
     bindingType,
-    isRush: effectivePreempt,
+    isRush: orderRow.isRush,
     convertAccidentalColorToBw: sanitized.convertAccidentalColorToBw,
+    copies,
+    splitPaperTrays: sanitized.splitPaperTrays,
     existingJobs,
     existingOrders: otherApprovedOrders.map((o) => ({
       id: o.id,
@@ -227,6 +246,8 @@ async function buildConflictPayload(params: {
     coverColor,
     isRush: orderRow.isRush,
     deadlineMinutesFromNow: 60,
+    copies,
+    printMode,
   });
   const risks = detectPrintRisks(
     inspection,
@@ -323,6 +344,8 @@ export async function runAuditAgent(
   };
 
   // Follow canonical PIPELINE_STEPS[0..5] order 1-to-1.
+  const copies = Math.max(1, Math.min(100, Math.round(input.copies ?? 1)));
+  const printMode: PrintMode = input.printMode ?? "SINGLE_SIDED";
   const t1 = Date.now();
   const trimmedNote = (input.customerNote ?? "").trim();
   const parsed = parseCustomerNote(
@@ -332,6 +355,8 @@ export async function runAuditAgent(
       coverColor: input.coverColor,
       isRush: input.isRush,
       deadlineMinutesFromNow: defaultDeadlineMinutes,
+      copies,
+      printMode,
     },
     { allowDeadlineFromNote: !hasExplicitDeadline },
   );
@@ -371,8 +396,14 @@ export async function runAuditAgent(
       `Saran catatan cover: ${suggestedCover} (form tetap ${effectiveCover})`,
     );
   }
-  const effectiveRush =
-    input.isRush || parsed.isRush || Boolean(geminiResult.noteHints?.isRush);
+  // SEC-C1: Keep isRush authoritative from form; note/Gemini extractions are advisory only.
+  const effectiveRush = input.isRush;
+  const noteSuggestedRush =
+    Boolean(parsed.isRush && !input.isRush) || Boolean(geminiResult.noteHints?.isRush);
+  if (noteSuggestedRush && !effectiveRush) {
+    parsed.suggestedIsRush = true;
+    parsed.extractedHints.push("Saran catatan prioritas: Kilat (form tetap Reguler)");
+  }
   const effectiveDeadlineAt =
     input.deadlineAt ??
     new Date(now.getTime() + parsed.deadlineMinutesFromNow * 60_000).toISOString();
@@ -414,8 +445,11 @@ export async function runAuditAgent(
     effectiveBinding,
     effectiveRush,
     parsed.preferEcoBw,
+    { copies, printMode },
   );
-  const displayedFinal = parsed.preferEcoBw ? quote.ecoTotal : quote.standardTotal;
+  const hasEcoSavings = quote.ecoTotal < quote.standardTotal;
+  const useEcoPreview = hasEcoSavings && parsed.preferEcoBw;
+  const displayedFinal = useEcoPreview ? quote.ecoTotal : quote.standardTotal;
   const displayedSavings =
     quote.standardTotal === displayedFinal
       ? 0
@@ -436,6 +470,7 @@ export async function runAuditAgent(
     effectiveBinding,
     effectiveCover,
     inventory,
+    { copies, printMode },
   );
   const stockOutCount = stockChecks.filter((s) => !s.sufficient).length;
   const stockLowCount = stockChecks.filter((s) => s.sufficient && s.lowStockAfter).length;
@@ -457,6 +492,8 @@ export async function runAuditAgent(
     bindingType: effectiveBinding,
     isRush: effectiveRush,
     convertAccidentalColorToBw: parsed.preferEcoBw,
+    copies,
+    splitPaperTrays: safeInspection.hasMixedPaperSizes,
     existingJobs: activeJobs,
     existingOrders: approvedOrders.map((o) => ({
       id: o.id,
@@ -472,9 +509,10 @@ export async function runAuditAgent(
   });
   const activePlan =
     effectiveRush && schedule.rushPlan ? schedule.rushPlan : schedule.regularPlan;
-  const planSummary = activePlan
+  const planSummary = [...activePlan]
+    .sort((a, b) => Date.parse(a.startAt) - Date.parse(b.startAt))
     .map((p) => `${p.machineType.replace("_STATION", "").replace("_PRINTER", "")} ${p.estimatedMinutes}m`)
-    .join(" → ");
+    .join(" -> ");
   pushTrace(
     "TOOL_CALL",
     PIPELINE_STEPS[4].toolName,
@@ -560,7 +598,7 @@ export async function runAuditAgent(
   for (let attempt = 0; attempt < 5; attempt++) {
     const statements: AtomicSqlStatement[] = [
       {
-        sql: `INSERT INTO orders (id, workspace_id, order_code, customer_name, customer_phone, file_name, page_count, binding_type, cover_color, is_rush, deadline_at, customer_note, status, quote_standard, quote_final, savings_amount, risk_summary_json, hitl_decisions_json, audit_queue_version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AWAITING_APPROVAL', ?, ?, ?, ?, NULL, ?, ?)`,
+        sql: `INSERT INTO orders (id, workspace_id, order_code, customer_name, customer_phone, file_name, page_count, binding_type, cover_color, copies, print_mode, payment_status, is_rush, deadline_at, customer_note, status, quote_standard, quote_final, savings_amount, risk_summary_json, hitl_decisions_json, audit_queue_version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNPAID', ?, ?, ?, 'AWAITING_APPROVAL', ?, ?, ?, ?, NULL, ?, ?)`,
         params: [
           orderId,
           workspaceId,
@@ -571,6 +609,8 @@ export async function runAuditAgent(
           metrics.pageCount,
           effectiveBinding,
           effectiveCover,
+          copies,
+          printMode,
           effectiveRush ? 1 : 0,
           effectiveDeadlineAt,
           (input.customerNote ?? "").trim(),
@@ -699,6 +739,12 @@ export async function approveOrder(
       `Order ${orderRow.orderCode} tidak dalam status menunggu persetujuan (status saat ini: ${orderRow.status}).`,
     );
   }
+  if (orderRow.isRush && decisions.rushDecision == null) {
+    throw new AgentHttpError(
+      400,
+      "Pilih keputusan prioritas order kilat sebelum menyetujui.",
+    );
+  }
 
   const effectiveExpected =
     expectedQueueVersion ?? orderRow.auditQueueVersion ?? undefined;
@@ -783,40 +829,50 @@ export async function holdOrder(
           workspaceId,
           expectedQueueVersion: effectiveExpected,
           decisions: decisions ?? {},
+          forHold: true,
         }),
       );
     }
   }
 
-  const [traceRows, pageRows] = await Promise.all([
-    db
-      .select()
-      .from(agentTraces)
-      .where(and(eq(agentTraces.orderId, orderId), eq(agentTraces.workspaceId, workspaceId))),
-    db
-      .select()
-      .from(orderPages)
-      .where(and(eq(orderPages.orderId, orderId), eq(orderPages.workspaceId, workspaceId))),
-  ]);
+  const [traceRows, pageRows, invRows, priceRows, approvedOrderRows, jobRows] =
+    await Promise.all([
+      db
+        .select()
+        .from(agentTraces)
+        .where(and(eq(agentTraces.orderId, orderId), eq(agentTraces.workspaceId, workspaceId))),
+      db
+        .select()
+        .from(orderPages)
+        .where(and(eq(orderPages.orderId, orderId), eq(orderPages.workspaceId, workspaceId))),
+      db.select().from(inventoryItems).where(eq(inventoryItems.workspaceId, workspaceId)),
+      db.select().from(pricingRules).where(eq(pricingRules.workspaceId, workspaceId)),
+      db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.workspaceId, workspaceId), eq(orders.status, "APPROVED"))),
+      db.select().from(machineJobs).where(eq(machineJobs.workspaceId, workspaceId)),
+    ]);
   const maxStep = traceRows.reduce((acc, t) => Math.max(acc, t.stepIndex), 0);
-  const nowIso = new Date().toISOString();
-
-  const holdReason =
-    reason?.trim() ||
-    decisions?.overrideReason?.trim() ||
-    "Menunggu konfirmasi pelanggan terkait penyesuaian cetak / antrean.";
+  const nowDate = new Date();
+  nowDate.setSeconds(0, 0);
+  const nowIso = nowDate.toISOString();
 
   const sortedPages = [...pageRows].sort((a, b) => a.pageNumber - b.pageNumber);
   const inspection = buildInspectionFromOrderPages(orderRow.fileName, sortedPages);
   const bindingType = orderRow.bindingType as BindingType;
+  const coverColor = orderRow.coverColor as CoverColor;
+  const copies = Math.max(1, orderRow.copies ?? 1);
+  const printMode = (orderRow.printMode as PrintMode) ?? "SINGLE_SIDED";
+
+  // SEC-H2: Recompute quote, stock, schedule, and risks from live DB state on hold.
   const storedDecisions = sanitizeHitlDecisions(
     {
       convertAccidentalColorToBw: decisions?.convertAccidentalColorToBw ?? false,
       autoScaleNarrowMargin: decisions?.autoScaleNarrowMargin ?? false,
       splitPaperTrays: decisions?.splitPaperTrays ?? false,
-      // H-3: Held orders must always carry HOLD_AND_WA (for rush) or null (for non-rush).
       rushDecision: orderRow.isRush ? "HOLD_AND_WA" : null,
-      overrideReason: holdReason,
+      overrideReason: reason?.trim() || decisions?.overrideReason?.trim() || undefined,
     },
     {
       accidentalColorPages: inspection.accidentalColorPages,
@@ -827,49 +883,113 @@ export async function holdOrder(
     },
   );
 
-  // H-6 / H-9 / B-6: Derive totals from audited quote trace and exclude rushFee when held.
-  let auditedStandard = orderRow.quoteStandard;
-  let auditedEco = orderRow.quoteStandard;
-  const quoteTrace = traceRows.find((t) => t.toolName === "calculate_print_quote");
-  if (quoteTrace) {
-    try {
-      const parsedQuote = JSON.parse(quoteTrace.payloadJson) as Partial<QuoteBreakdown>;
-      const rushFee =
-        orderRow.isRush && typeof parsedQuote.rushFee === "number"
-          ? parsedQuote.rushFee
-          : 0;
-      if (typeof parsedQuote.standardTotal === "number") {
-        auditedStandard = Math.max(0, parsedQuote.standardTotal - rushFee);
-      }
-      if (typeof parsedQuote.ecoTotal === "number") {
-        auditedEco = Math.max(0, parsedQuote.ecoTotal - rushFee);
-      }
-    } catch {
-      // Keep orderRow totals if trace JSON is unavailable.
-    }
+  const liveQuote = calculatePrintQuote(
+    inspection,
+    priceRows,
+    bindingType,
+    false,
+    storedDecisions.convertAccidentalColorToBw,
+    { copies, printMode },
+  );
+  const hasEcoSavings =
+    liveQuote.ecoTotal < liveQuote.standardTotal && inspection.accidentalColorPages > 0;
+  if (!hasEcoSavings) {
+    storedDecisions.convertAccidentalColorToBw = false;
   }
+  const auditedStandard = liveQuote.standardTotal;
   const quoteFinal =
-    storedDecisions.convertAccidentalColorToBw && inspection.accidentalColorPages > 0
-      ? Math.min(auditedStandard, auditedEco)
-      : auditedStandard;
+    hasEcoSavings && storedDecisions.convertAccidentalColorToBw
+      ? liveQuote.ecoTotal
+      : liveQuote.standardTotal;
   const savingsApplied =
     auditedStandard === quoteFinal
       ? 0
       : Math.max(0, auditedStandard - quoteFinal);
 
-  let riskTitles: string[] = [];
-  try {
-    const parsedRisks = JSON.parse(orderRow.riskSummaryJson) as RiskItem[];
-    riskTitles = parsedRisks
-      .filter((r) => r.severity !== "OK")
-      .slice(0, 3)
-      .map((r) => r.title);
-  } catch {
-    riskTitles = [];
-  }
+  const invRecords: InventoryItemRecord[] = invRows.map((i) => ({
+    ...i,
+    category: i.category as "PAPER" | "COVER",
+  }));
+  const liveStockChecks = checkConsumableStock(
+    inspection,
+    bindingType,
+    coverColor,
+    invRecords,
+    { copies, printMode },
+  );
+  const otherApprovedOrders = approvedOrderRows.filter((o) => o.id !== orderId);
+  const otherApprovedIds = new Set(otherApprovedOrders.map((o) => o.id));
+  const liveJobs: MachineJobRecord[] = jobRows
+    .filter((j) => otherApprovedIds.has(j.orderId))
+    .map((j) => ({ ...j, machineType: j.machineType as MachineType }));
+  const liveSchedule = simulateMachineSchedule({
+    inspection,
+    bindingType,
+    isRush: false,
+    convertAccidentalColorToBw: storedDecisions.convertAccidentalColorToBw,
+    copies,
+    splitPaperTrays: storedDecisions.splitPaperTrays,
+    existingJobs: liveJobs,
+    existingOrders: otherApprovedOrders.map((o) => ({
+      id: o.id,
+      orderCode: o.orderCode,
+      customerName: o.customerName,
+      deadlineAt: o.deadlineAt,
+      status: o.status,
+      isRush: o.isRush,
+      createdAt: o.createdAt,
+    })),
+    now: nowDate,
+    newOrderDeadlineAt: orderRow.deadlineAt,
+  });
+  const parsedNote = parseCustomerNote(orderRow.customerNote ?? "", {
+    bindingType,
+    coverColor,
+    isRush: orderRow.isRush,
+    deadlineMinutesFromNow: 60,
+    copies,
+    printMode,
+  });
+  const liveRisks = detectPrintRisks(
+    inspection,
+    bindingType,
+    liveStockChecks,
+    liveSchedule,
+    parsedNote,
+  );
+  const riskTitles = liveRisks
+    .filter((r) => r.severity !== "OK")
+    .slice(0, 3)
+    .map((r) => r.title);
+  const holdReason =
+    reason?.trim() ||
+    decisions?.overrideReason?.trim() ||
+    (riskTitles.length > 0
+      ? "konfirmasi penyesuaian cetak dan estimasi biaya sebelum kami proses."
+      : "konfirmasi jadwal dan detail pesanan sebelum kami cetak.");
+  storedDecisions.overrideReason = holdReason;
+
+  const rushFeeValue =
+    priceRows.find((r) => r.ruleKey === "RUSH_FEE")?.unitPrice ?? 5000;
+  const priceLine = orderRow.isRush
+    ? `Estimasi Reguler: ${formatRupiah(quoteFinal)} (atau Kilat +${formatRupiah(rushFeeValue)} = ${formatRupiah(quoteFinal + rushFeeValue)} bila disetujui geser antrean).`
+    : `Estimasi total: ${formatRupiah(quoteFinal)}.`;
   const riskLine =
     riskTitles.length > 0 ? ` Temuan: ${riskTitles.join("; ")}.` : "";
-  const messageBody = `Halo ${orderRow.customerName}, pesanan ${orderRow.orderCode} (${orderRow.fileName}, ${orderRow.pageCount} hal.) kami tahan sementara sebelum dicetak untuk konfirmasi: ${holdReason}${riskLine} Estimasi total: ${formatRupiah(quoteFinal)}. Mohon balas pesan ini agar bisa segera kami proses. Terima kasih!`;
+  const extraParts: string[] = [];
+  if (storedDecisions.autoScaleNarrowMargin) {
+    extraParts.push("Auto-scale 94% direkomendasikan agar tepi jilid aman.");
+  }
+  if ((parsedNote.unsupportedDirectives?.length ?? 0) > 0) {
+    extraParts.push(
+      `Catatan khusus perlu dicek manual: ${parsedNote.unsupportedDirectives!.join(", ")}.`,
+    );
+  }
+  if (liveRisks.some((r) => r.code === "STOCK_LOW")) {
+    extraParts.push("Stok bahan menipis, mohon konfirmasi segera.");
+  }
+  const extraLine = extraParts.length > 0 ? ` ${extraParts.join(" ")}` : "";
+  const messageBody = `Halo ${orderRow.customerName}, pesanan ${orderRow.orderCode} (${orderRow.fileName}, ${orderRow.pageCount} hal. x ${copies}) kami tahan sementara sebelum dicetak untuk ${holdReason}${riskLine}${extraLine} ${priceLine} Mohon balas pesan ini agar bisa segera kami proses. Terima kasih!`;
   const createdWaId = `wa-${randomUUID().slice(0, 8)}`;
 
   const statements: AtomicSqlStatement[] = [
@@ -883,11 +1003,12 @@ export async function holdOrder(
       params: [workspaceId, currentRev + 1, nowIso],
     },
     {
-      sql: `UPDATE orders SET status = 'HELD', quote_standard = ?, quote_final = ?, savings_amount = ?, hitl_decisions_json = ? WHERE id = ? AND workspace_id = ? AND status = 'AWAITING_APPROVAL'`,
+      sql: `UPDATE orders SET status = 'HELD', quote_standard = ?, quote_final = ?, savings_amount = ?, risk_summary_json = ?, hitl_decisions_json = ? WHERE id = ? AND workspace_id = ? AND status = 'AWAITING_APPROVAL'`,
       params: [
         auditedStandard,
         quoteFinal,
         savingsApplied,
+        JSON.stringify(liveRisks),
         JSON.stringify(storedDecisions),
         orderId,
         workspaceId,
@@ -939,6 +1060,7 @@ export async function holdOrder(
           workspaceId,
           expectedQueueVersion: effectiveExpected ?? `qv-r${currentRev}`,
           decisions: decisions ?? {},
+          forHold: true,
         }),
       );
     }

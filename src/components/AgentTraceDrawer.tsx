@@ -142,25 +142,31 @@ export function AgentTraceDrawer({
               </h2>
               {order ? (
                 <div className="mt-1 space-y-0.5 text-xs text-[var(--color-muted-foreground)] tabular-nums">
-                  <p>
-                    Order{" "}
-                    <span className="mono font-medium text-[var(--color-foreground)]">
-                      {order.orderCode}
-                    </span>{" "}
-                    · {traces.length} langkah tercatat
-                    {postHitlSteps > 0
-                      ? ` (${auditSteps} audit + ${postHitlSteps} pasca-HITL)`
-                      : ""}{" "}
-                    · {formatDurationMs(displayTotalMs)}
-                  </p>
-                  <p className="text-[11px]">
-                    Inspeksi PDF {formatDurationMs(inspectTraceMs)} + Pipeline{" "}
-                    {formatDurationMs(pipelineMs)}
-                  </p>
+                  {traces.length === 0 && isAuditing ? (
+                    <p>Menjalankan pemeriksaan dokumen...</p>
+                  ) : (
+                    <>
+                      <p>
+                        Order{" "}
+                        <span className="mono font-medium text-[var(--color-foreground)]">
+                          {order.orderCode}
+                        </span>{" "}
+                        · {traces.length} langkah tercatat
+                        {postHitlSteps > 0
+                          ? ` (${auditSteps} audit + ${postHitlSteps} pasca-keputusan)`
+                          : ""}{" "}
+                        · {formatDurationMs(displayTotalMs)}
+                      </p>
+                      <p className="text-[11px]">
+                        Inspeksi PDF {formatDurationMs(inspectTraceMs)} + Pipeline{" "}
+                        {formatDurationMs(pipelineMs)}
+                      </p>
+                    </>
+                  )}
                 </div>
               ) : (
                 <p className="mt-1 text-xs text-[var(--color-muted-foreground)]">
-                  Pipeline pemeriksaan 7 langkah dengan gerbang Stop-Before-Print.
+                  Pipeline pemeriksaan 7 langkah dengan gerbang Cek Sebelum Cetak.
                 </p>
               )}
             </div>
@@ -311,7 +317,7 @@ export function AgentTraceDrawer({
                       Tahap berikutnya: <span className="mono">commit_order_and_dispatch</span> (Terkunci)
                     </div>
                     <p className="mt-1 text-[12px] leading-relaxed">
-                      Menunggu persetujuan operator di gerbang Stop-Before-Print. Tidak ada stok atau antrean yang diubah.
+                      Menunggu persetujuan operator di Cek Sebelum Cetak. Tidak ada stok atau antrean yang diubah.
                     </p>
                   </div>
                 </div>

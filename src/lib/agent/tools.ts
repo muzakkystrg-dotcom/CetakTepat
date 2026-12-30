@@ -35,6 +35,7 @@ import type {
   ParsedCustomerNote,
   PdfInspectionResult,
   PricingRuleRecord,
+  PrintMode,
   QuoteBreakdown,
   QuoteLine,
   RiskItem,
@@ -115,6 +116,46 @@ export function formatWibTime(isoString: string): string {
   return `${hhmm} WIB`;
 }
 
+function hasPrecedingNegation(text: string, matchIndex: number): boolean {
+  const windowStart = Math.max(0, matchIndex - 32);
+  const before = text.slice(windowStart, matchIndex);
+  const lastBreak = Math.max(
+    before.lastIndexOf(","),
+    before.lastIndexOf("."),
+    before.lastIndexOf(";"),
+    before.lastIndexOf("!"),
+    before.lastIndexOf("?"),
+    before.lastIndexOf("\n"),
+  );
+  const clauseBefore = lastBreak >= 0 ? before.slice(lastBreak + 1) : before;
+  return /\b(?:tidak\s+usah|ga\s+usah|gak\s+usah|tidak|tak|jangan|bukan|tanpa|gak|ga|nggak|enggak)\s+(?:\w+\s+){0,2}$/i.test(
+    clauseBefore,
+  );
+}
+
+function hasPositiveMatch(text: string, regex: RegExp): boolean {
+  const cloned = new RegExp(regex.source, regex.flags.includes("g") ? regex.flags : `${regex.flags}g`);
+  for (const match of text.matchAll(cloned)) {
+    const idx = match.index ?? 0;
+    if (!hasPrecedingNegation(text, idx)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const INDONESIAN_COPY_WORDS: Record<string, number> = {
+  dua: 2,
+  tiga: 3,
+  empat: 4,
+  lima: 5,
+  enam: 6,
+  tujuh: 7,
+  delapan: 8,
+  sembilan: 9,
+  sepuluh: 10,
+};
+
 // Tool 1: parse_customer_note
 export function parseCustomerNote(
   note: string,
@@ -123,6 +164,8 @@ export function parseCustomerNote(
     coverColor: CoverColor;
     isRush: boolean;
     deadlineMinutesFromNow: number;
+    copies?: number;
+    printMode?: PrintMode;
   },
   options?: { allowDeadlineFromNote?: boolean },
 ): ParsedCustomerNote {
@@ -136,6 +179,12 @@ export function parseCustomerNote(
   } else if (/soft\s*cover|softcover/i.test(text)) {
     bindingType = "SOFT_COVER";
     hints.push("Jilid: Soft Cover");
+  } else if (hasPositiveMatch(text, /\bspiral(?:\s*kawat)?\b/i)) {
+    bindingType = "SPIRAL";
+    hints.push("Jilid: Spiral Kawat");
+  } else if (hasPositiveMatch(text, /\b(?:steples|staples)\b/i)) {
+    bindingType = "STEPLES";
+    hints.push("Jilid: Steples Pinggir");
   } else if (/\blakban\b/i.test(text)) {
     bindingType = "LAKBAN";
     hints.push("Jilid: Lakban");
@@ -160,7 +209,22 @@ export function parseCustomerNote(
   }
 
   let isRush = fallback.isRush;
-  if (/\b(kilat|sidang|buru-?buru|urgent|mepet|segera)\b/i.test(text)) {
+  const noteMentionsRush = (() => {
+    const rushRegex = /\b(kilat|sidang|buru-?buru|urgent|mepet|segera)\b/gi;
+    for (const match of text.matchAll(rushRegex)) {
+      const idx = match.index ?? 0;
+      if (hasPrecedingNegation(text, idx)) continue;
+      if (match[0].toLowerCase() === "sidang") {
+        const after = text.slice(idx + match[0].length, idx + match[0].length + 24);
+        if (/^\s*(?:minggu\s+depan|bulan\s+depan|besok|lusa|nanti)\b/i.test(after)) {
+          continue;
+        }
+      }
+      return true;
+    }
+    return false;
+  })();
+  if (noteMentionsRush) {
     isRush = true;
     hints.push("Prioritas: Kilat");
   }
@@ -171,14 +235,14 @@ export function parseCustomerNote(
   if (allowDeadlineFromNote && deadlineMatch) {
     const parsed = Number.parseInt(deadlineMatch[1], 10);
     if (Number.isFinite(parsed) && parsed > 0) {
-      deadlineMinutesFromNow = Math.min(1440, Math.max(5, parsed));
+      deadlineMinutesFromNow = Math.min(10080, Math.max(5, parsed));
       hints.push(`Deadline: +${deadlineMinutesFromNow} menit`);
     }
   }
 
   const preferEcoBw =
-    /\b(hemat|link\s*biru|bw\s*saja)\b/i.test(text) ||
-    /(konversi|ubah|jadiin|jadikan).{0,20}\b(bw|hitam[\s-]?putih)\b/i.test(text);
+    hasPositiveMatch(text, /\b(hemat|link\s*biru|bw\s*saja)\b/i) ||
+    hasPositiveMatch(text, /(konversi|ubah|jadiin|jadikan).{0,20}\b(bw|hitam[\s-]?putih)\b/i);
   if (preferEcoBw) {
     hints.push("Preferensi hemat: konversi link biru ke BW");
   }
@@ -188,25 +252,77 @@ export function parseCustomerNote(
     hints.push("Catatan kertas campuran / F4");
   }
 
+  let suggestedCopies: number | undefined;
+  const copyNumMatch = text.match(
+    /(?:(?:\b|\s)([2-9]|\d{2,})\s*(?:rangkap|copy|kopi|eksemplar|set|x)\b|\b(?:rangkap|copy|kopi|eksemplar|set)\s*([2-9]|\d{2,})\b)/i,
+  );
+  if (copyNumMatch && !hasPrecedingNegation(text, copyNumMatch.index ?? 0)) {
+    const val = Number.parseInt(copyNumMatch[1] ?? copyNumMatch[2] ?? "", 10);
+    if (Number.isFinite(val) && val >= 2 && val <= 100) {
+      suggestedCopies = val;
+      hints.push(`Saran rangkap: ${val}`);
+    }
+  } else {
+    const wordCopyMatch = text.match(
+      /\b(dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh)\s+(?:rangkap|copy|kopi|eksemplar|set)\b/i,
+    );
+    if (wordCopyMatch && !hasPrecedingNegation(text, wordCopyMatch.index ?? 0)) {
+      const val = INDONESIAN_COPY_WORDS[wordCopyMatch[1].toLowerCase()];
+      if (val) {
+        suggestedCopies = val;
+        hints.push(`Saran rangkap: ${val}`);
+      }
+    }
+  }
+
+  const mentionsDuplex = hasPositiveMatch(text, /\b(?:bolak[\s-]?balik|duplex|dua\s*sisi)\b/i);
+  const suggestedPrintMode: PrintMode | undefined = mentionsDuplex ? "DUPLEX" : undefined;
+  if (suggestedPrintMode) {
+    hints.push("Saran mode cetak: Bolak-Balik");
+  }
+
   const unsupportedPatterns: RegExp[] = [
-    /\b(\d+\s*(?:rangkap|copy|kopi|kali|set)|(?:rangkap|copy|kopi|set)\s*\d+|bolak[\s-]?balik|duplex|dua\s*sisi)\b/gi,
-    /\b(steples|staples|booklet|spiral(?:\s*kawat)?|laminat(?:ing)?)\b/gi,
-    /\b(a3|b5|kuarto|quarto|buram|70\s*gsm|art\s*paper|glossy)\b/gi,
-    /\b(nota|kuitansi|kwitansi|diskon|bon|utang|dp)\b/gi,
-    /\bhal(?:aman)?\s*\d+\s*(?:-|s\.?d\.?|sampai)\s*\d+\s*(?:warna|bw)\b/gi,
+    /\b(?:ring\s*kawat|booklet|laminat(?:ing)?|a3|a5|b5|kuarto|quarto|buram|\d{2,3}\s*gsm|art\s*(?:paper|carton)|glossy)\b/gi,
+    /\bhal(?:aman|\.)?\s*\d+(?:\s*(?:-|s\.?d\.?|sampai)\s*\d+)?\s*(?:aja|saja)?\s*(?:yang\s*)?(?:warna|berwarna|bw|hitam[\s-]?putih|saja)\b/gi,
+    /\bsisanya\s+(?:bw|warna|hitam[\s-]?putih)\b/gi,
+    /\b(?:jam|pukul)\s*\d{1,2}(?:[:.]\d{2})?\s*(?:pagi|siang|sore|malam|wib)?\b/gi,
+    /\b(?:nota|kuitansi|kwitansi|diskon|bon|utang)\b/gi,
   ];
   const unsupportedDirectives: string[] = [];
   const seenUnsupported = new Set<string>();
-  for (const pattern of unsupportedPatterns) {
-    const matches = text.match(pattern) ?? [];
-    for (const rawMatch of matches) {
-      const cleaned = rawMatch.replace(/\s+/g, " ").trim();
-      const key = cleaned.toLowerCase();
-      if (cleaned && !seenUnsupported.has(key)) {
-        seenUnsupported.add(key);
-        unsupportedDirectives.push(cleaned);
-      }
+  const pushUnsupported = (raw: string) => {
+    const cleaned = raw.replace(/\s+/g, " ").trim();
+    const key = cleaned.toLowerCase();
+    if (cleaned && !seenUnsupported.has(key)) {
+      seenUnsupported.add(key);
+      unsupportedDirectives.push(cleaned);
     }
+  };
+  for (const pattern of unsupportedPatterns) {
+    for (const match of text.matchAll(pattern)) {
+      const idx = match.index ?? 0;
+      if (hasPrecedingNegation(text, idx)) continue;
+      pushUnsupported(match[0]);
+    }
+  }
+  const formCopies = fallback.copies ?? 1;
+  if (suggestedCopies !== undefined && suggestedCopies !== formCopies) {
+    pushUnsupported(`rangkap ${suggestedCopies} (form: ${formCopies})`);
+  }
+  if (suggestedPrintMode === "DUPLEX" && (fallback.printMode ?? "SINGLE_SIDED") !== "DUPLEX") {
+    pushUnsupported("bolak-balik (form: 1 Muka)");
+  }
+  if (
+    hasPositiveMatch(text, /\b(?:steples|staples)\b/i) &&
+    fallback.bindingType !== "STEPLES"
+  ) {
+    pushUnsupported(`${BINDING_LABELS.STEPLES} (form: ${BINDING_LABELS[fallback.bindingType]})`);
+  }
+  if (
+    hasPositiveMatch(text, /\bspiral(?:\s*kawat)?\b/i) &&
+    fallback.bindingType !== "SPIRAL"
+  ) {
+    pushUnsupported(`${BINDING_LABELS.SPIRAL} (form: ${BINDING_LABELS[fallback.bindingType]})`);
   }
   if (unsupportedDirectives.length > 0) {
     hints.push(`Instruksi khusus di luar tarif standar: ${unsupportedDirectives.join(", ")}`);
@@ -221,6 +337,8 @@ export function parseCustomerNote(
     mentionsMixedPaper,
     extractedHints: hints,
     unsupportedDirectives,
+    ...(suggestedCopies !== undefined ? { suggestedCopies } : {}),
+    ...(suggestedPrintMode !== undefined ? { suggestedPrintMode } : {}),
   };
 }
 
@@ -433,7 +551,7 @@ export function detectPrintRisks(
         detail: `Estimasi selesai tercepat (${rushFinishLabel}) tetap melewati target deadline order ini. Pertimbangkan menolak kilat atau menahan order untuk konfirmasi.`,
       });
     }
-  } else if ((schedule?.regularSelfDelayMinutes ?? 0) > 0) {
+  } else if (!schedule?.rushPlan && (schedule?.regularSelfDelayMinutes ?? 0) > 0) {
     risks.push({
       id: "risk-regular-deadline-delay",
       severity: "WARNING",
@@ -481,7 +599,9 @@ export function calculatePrintQuote(
   bindingType: BindingType,
   isRush: boolean,
   convertAccidentalColorToBw: boolean,
+  options?: { copies?: number; printMode?: PrintMode },
 ): QuoteBreakdown {
+  const copies = Math.max(1, Math.min(100, Math.round(options?.copies ?? 1)));
   const pricingMap = new Map<string, number>();
   for (const rule of pricingRulesList) {
     pricingMap.set(rule.ruleKey, rule.unitPrice);
@@ -493,18 +613,25 @@ export function calculatePrintQuote(
   const colorF4Rate = getRate(pricingMap, "COLOR_F4");
   const rushFee = isRush ? getRate(pricingMap, "RUSH_FEE") : 0;
 
-  let bindingFee = 0;
+  let unitBindingFee = 0;
   let bindingLabel = "";
-  if (bindingType === "LAKBAN") {
-    bindingFee = getRate(pricingMap, "BINDING_LAKBAN");
+  if (bindingType === "STEPLES") {
+    unitBindingFee = getRate(pricingMap, "BINDING_STEPLES");
+    bindingLabel = BINDING_LABELS.STEPLES;
+  } else if (bindingType === "LAKBAN") {
+    unitBindingFee = getRate(pricingMap, "BINDING_LAKBAN");
     bindingLabel = BINDING_LABELS.LAKBAN;
+  } else if (bindingType === "SPIRAL") {
+    unitBindingFee = getRate(pricingMap, "BINDING_SPIRAL");
+    bindingLabel = BINDING_LABELS.SPIRAL;
   } else if (bindingType === "SOFT_COVER") {
-    bindingFee = getRate(pricingMap, "BINDING_SOFT_COVER");
+    unitBindingFee = getRate(pricingMap, "BINDING_SOFT_COVER");
     bindingLabel = BINDING_LABELS.SOFT_COVER;
   } else if (bindingType === "HARD_COVER") {
-    bindingFee = getRate(pricingMap, "BINDING_HARD_COVER");
+    unitBindingFee = getRate(pricingMap, "BINDING_HARD_COVER");
     bindingLabel = BINDING_LABELS.HARD_COVER;
   }
+  const bindingFee = unitBindingFee * copies;
 
   let bwA4Qty = 0;
   let bwF4Qty = 0;
@@ -542,31 +669,33 @@ export function calculatePrintQuote(
   }
 
   const standardPagesTotal =
-    bwA4Qty * bwA4Rate +
-    bwF4Qty * bwF4Rate +
-    (colorA4Qty + accA4Qty) * colorA4Rate +
-    (colorF4Qty + accF4Qty) * colorF4Rate;
+    (bwA4Qty * bwA4Rate +
+      bwF4Qty * bwF4Rate +
+      (colorA4Qty + accA4Qty) * colorA4Rate +
+      (colorF4Qty + accF4Qty) * colorF4Rate) *
+    copies;
 
   const ecoPagesTotal =
-    (bwA4Qty + accA4Qty) * bwA4Rate +
-    (bwF4Qty + accF4Qty) * bwF4Rate +
-    colorA4Qty * colorA4Rate +
-    colorF4Qty * colorF4Rate;
+    ((bwA4Qty + accA4Qty) * bwA4Rate +
+      (bwF4Qty + accF4Qty) * bwF4Rate +
+      colorA4Qty * colorA4Rate +
+      colorF4Qty * colorF4Rate) *
+    copies;
 
   const standardTotal = standardPagesTotal + bindingFee + rushFee;
   const ecoTotal = ecoPagesTotal + bindingFee + rushFee;
   const savingsAmount = Math.max(0, standardTotal - ecoTotal);
 
-  const activeBwA4 = bwA4Qty + (convertAccidentalColorToBw ? accA4Qty : 0);
-  const activeBwF4 = bwF4Qty + (convertAccidentalColorToBw ? accF4Qty : 0);
-  const activeColorA4 = colorA4Qty + (convertAccidentalColorToBw ? 0 : accA4Qty);
-  const activeColorF4 = colorF4Qty + (convertAccidentalColorToBw ? 0 : accF4Qty);
+  const activeBwA4 = (bwA4Qty + (convertAccidentalColorToBw ? accA4Qty : 0)) * copies;
+  const activeBwF4 = (bwF4Qty + (convertAccidentalColorToBw ? accF4Qty : 0)) * copies;
+  const activeColorA4 = (colorA4Qty + (convertAccidentalColorToBw ? 0 : accA4Qty)) * copies;
+  const activeColorF4 = (colorF4Qty + (convertAccidentalColorToBw ? 0 : accF4Qty)) * copies;
 
   const lines: QuoteLine[] = [];
   if (activeBwA4 > 0) {
     lines.push({
       label: convertAccidentalColorToBw && accA4Qty > 0
-        ? `Cetak BW A4 (termasuk ${accA4Qty} hal. konversi)`
+        ? `Cetak BW A4 (termasuk ${accA4Qty * copies} hal. konversi)`
         : "Cetak BW A4",
       qty: activeBwA4,
       unitPrice: bwA4Rate,
@@ -576,7 +705,7 @@ export function calculatePrintQuote(
   if (activeBwF4 > 0) {
     lines.push({
       label: convertAccidentalColorToBw && accF4Qty > 0
-        ? `Cetak BW F4 (termasuk ${accF4Qty} hal. konversi)`
+        ? `Cetak BW F4 (termasuk ${accF4Qty * copies} hal. konversi)`
         : "Cetak BW F4",
       qty: activeBwF4,
       unitPrice: bwF4Rate,
@@ -602,8 +731,8 @@ export function calculatePrintQuote(
   if (bindingFee > 0) {
     lines.push({
       label: bindingLabel,
-      qty: 1,
-      unitPrice: bindingFee,
+      qty: copies,
+      unitPrice: unitBindingFee,
       subtotal: bindingFee,
     });
   }
@@ -624,7 +753,7 @@ export function calculatePrintQuote(
     rushFee,
     bwCount: activeBwA4 + activeBwF4,
     colorCount: activeColorA4 + activeColorF4,
-    accidentalColorCount: accA4Qty + accF4Qty,
+    accidentalColorCount: (accA4Qty + accF4Qty) * copies,
     lines,
   };
 }
@@ -635,15 +764,22 @@ export function checkConsumableStock(
   bindingType: BindingType,
   coverColor: CoverColor,
   inventory: InventoryItemRecord[],
+  options?: { copies?: number; printMode?: PrintMode },
 ): StockCheckItem[] {
+  const copies = Math.max(1, Math.min(100, Math.round(options?.copies ?? 1)));
+  const printMode = options?.printMode ?? "SINGLE_SIDED";
   const bySku = new Map<string, InventoryItemRecord>();
   for (const item of inventory) {
     bySku.set(item.sku, item);
   }
 
   const metrics = inspectPdfDocumentTool(inspection);
-  const a4Required = metrics.a4Pages + metrics.otherPages;
-  const f4Required = metrics.f4Pages;
+  const rawA4 = metrics.a4Pages + metrics.otherPages;
+  const rawF4 = metrics.f4Pages;
+  const a4Required =
+    (printMode === "DUPLEX" ? Math.ceil(rawA4 / 2) : rawA4) * copies;
+  const f4Required =
+    (printMode === "DUPLEX" ? Math.ceil(rawF4 / 2) : rawF4) * copies;
   const checks: StockCheckItem[] = [];
 
   if (a4Required > 0) {
@@ -685,11 +821,11 @@ export function checkConsumableStock(
       checks.push({
         sku,
         name: item?.name ?? `Cover Jilid ${coverColor}`,
-        required: 1,
+        required: copies,
         available,
         unit: item?.unit ?? "pcs",
-        sufficient: available >= 1,
-        lowStockAfter: available - 1 <= threshold,
+        sufficient: available >= copies,
+        lowStockAfter: available - copies <= threshold,
       });
     } else {
       const covers = inventory
@@ -702,11 +838,11 @@ export function checkConsumableStock(
       checks.push({
         sku,
         name: best?.name ?? "Cover Jilid (warna belum dipilih)",
-        required: 1,
+        required: copies,
         available,
         unit: best?.unit ?? "pcs",
-        sufficient: available >= 1,
-        lowStockAfter: available - 1 <= threshold,
+        sufficient: available >= copies,
+        lowStockAfter: available - copies <= threshold,
       });
     }
   }
@@ -762,8 +898,15 @@ export function sanitizeHitlDecisions(
     bindingType: BindingType;
     hasMixedPaperSizes: boolean;
     isRush: boolean;
+    requireExplicitRushDecision?: boolean;
   },
 ): HitlDecisions {
+  if (context.isRush && context.requireExplicitRushDecision && decisions.rushDecision == null) {
+    throw new AgentHttpError(
+      400,
+      "Pilih keputusan prioritas order kilat sebelum menyetujui.",
+    );
+  }
   return {
     convertAccidentalColorToBw:
       context.accidentalColorPages > 0 && Boolean(decisions.convertAccidentalColorToBw),
@@ -894,28 +1037,38 @@ export async function commitOrderAndDispatch(
   const inspection = buildInspectionFromOrderPages(orderRow.fileName, sortedPages);
   const bindingType = orderRow.bindingType as BindingType;
   const coverColor = orderRow.coverColor as CoverColor;
+  const copies = Math.max(1, orderRow.copies ?? 1);
+  const printMode = (orderRow.printMode as PrintMode) ?? "SINGLE_SIDED";
   const sanitized = sanitizeHitlDecisions(decisions, {
     accidentalColorPages: inspection.accidentalColorPages,
     marginRiskPagesCount: inspection.marginRiskPages.length,
     bindingType,
     hasMixedPaperSizes: inspection.hasMixedPaperSizes,
     isRush: orderRow.isRush,
+    requireExplicitRushDecision: true,
   });
   const effectivePreempt =
     orderRow.isRush && sanitized.rushDecision === "ACCEPT_AND_PREEMPT";
 
-  // H-9: Dropping rush waives the rush fee from quoteStandard too, avoiding phantom savings.
+  // H-9 / SEC-L1: Dropping rush waives rushFee from quoteStandard; inverted BW>COLOR disables eco toggle.
   const quote = calculatePrintQuote(
     inspection,
     priceRows,
     bindingType,
     effectivePreempt,
     sanitized.convertAccidentalColorToBw,
+    { copies, printMode },
   );
+  const hasEcoSavings =
+    quote.ecoTotal < quote.standardTotal && inspection.accidentalColorPages > 0;
+  if (!hasEcoSavings) {
+    sanitized.convertAccidentalColorToBw = false;
+  }
   const quoteStandard = quote.standardTotal;
-  const quoteFinal = sanitized.convertAccidentalColorToBw
-    ? quote.ecoTotal
-    : quote.standardTotal;
+  const quoteFinal =
+    hasEcoSavings && sanitized.convertAccidentalColorToBw
+      ? quote.ecoTotal
+      : quote.standardTotal;
   const savingsApplied =
     quoteStandard === quoteFinal ? 0 : Math.max(0, quoteStandard - quoteFinal);
 
@@ -928,6 +1081,7 @@ export async function commitOrderAndDispatch(
     bindingType,
     coverColor,
     invRecords,
+    { copies, printMode },
   );
 
   const otherApprovedOrders = allOrderRows.filter((o) => o.id !== orderId);
@@ -944,6 +1098,8 @@ export async function commitOrderAndDispatch(
     bindingType,
     isRush: effectivePreempt,
     convertAccidentalColorToBw: sanitized.convertAccidentalColorToBw,
+    copies,
+    splitPaperTrays: sanitized.splitPaperTrays,
     existingJobs,
     existingOrders: otherApprovedOrders.map((o) => ({
       id: o.id,
@@ -978,7 +1134,10 @@ export async function commitOrderAndDispatch(
     savingsApplied > 0
       ? ` Hemat ${formatRupiah(savingsApplied)} dari konversi halaman link biru ke BW.`
       : "";
-  const messageBody = `Halo ${orderRow.customerName}, pesanan ${orderRow.orderCode} (${orderRow.pageCount} hal. + ${BINDING_LABELS[bindingType]}) telah disetujui dan masuk antrean cetak. Total: ${formatRupiah(quoteFinal)}.${savingsSentence} Estimasi selesai: ${formatWibTime(estimatedFinish)}. Terima kasih!`;
+  const autoScaleSentence = sanitized.autoScaleNarrowMargin
+    ? " Halaman margin sempit akan diperkecil otomatis 94% agar aman dijilid."
+    : "";
+  const messageBody = `Halo ${orderRow.customerName}, pesanan ${orderRow.orderCode} (${orderRow.pageCount} hal. x ${copies} + ${BINDING_LABELS[bindingType]}) telah disetujui dan masuk antrean cetak. Total: ${formatRupiah(quoteFinal)}.${savingsSentence}${autoScaleSentence} Estimasi selesai: ${formatWibTime(estimatedFinish)}. Terima kasih!`;
 
   const statements: AtomicSqlStatement[] = [
     // Atomic decision lock prevents double-approve and approve+hold split-brain.
@@ -1100,6 +1259,27 @@ export async function commitOrderAndDispatch(
       ],
     },
   );
+
+  // R2-03: Draft WA apology/schedule notifications for existing orders pushed late by rush preemption.
+  if (effectivePreempt && simulation.impactedOrders.length > 0) {
+    for (const impacted of simulation.impactedOrders) {
+      const targetOrder = otherApprovedOrders.find((o) => o.id === impacted.orderId);
+      if (!targetOrder) continue;
+      const delayMsg = `Halo ${impacted.customerName}, mohon maaf pesanan ${impacted.orderCode} mengalami penyesuaian antrean karena ada pesanan prioritas. Estimasi selesai terbaru: ${formatWibTime(impacted.newEndAt)} (+${impacted.delayMinutes} menit dari jadwal awal). Mohon konfirmasi jika ada kendala waktu. Terima kasih!`;
+      statements.push({
+        sql: `INSERT INTO wa_notifications (id, workspace_id, order_id, recipient_name, recipient_phone, message_body, webhook_status, sent_at) VALUES (?, ?, ?, ?, ?, ?, 'SIMULATED_SENT', ?)`,
+        params: [
+          `wa-${randomUUID().slice(0, 8)}`,
+          workspaceId,
+          impacted.orderId,
+          impacted.customerName,
+          targetOrder.customerPhone,
+          delayMsg,
+          nowIso,
+        ],
+      });
+    }
+  }
 
   try {
     await executeAtomicBatch(statements);

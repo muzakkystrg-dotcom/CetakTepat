@@ -1329,15 +1329,16 @@ test("H-2..H-10 & L-1 hardening: concurrent audits, bounds, hold stability, no p
     () => holdOrder(concurrent[1].order.id, "Stale hold", {}, ws),
     (err: unknown) => (err as { status?: number })?.status === 409,
   );
+  // SEC-H2 (supersedes legacy H-6 trace freeze): holdOrder recomputes quote from live DB state.
   const heldStable = await holdOrder(
     concurrent[1].order.id,
-    "Cek harga stabil",
+    "Cek harga terbaru",
     {},
     ws,
     { expectedQueueVersion: patchedState.state.queueVersion },
   );
-  assert.equal(heldStable.order.quoteStandard, preHoldPrice);
-  assert.equal(heldStable.order.quoteFinal, preHoldPrice);
+  assert.equal(heldStable.order.quoteStandard, 999);
+  assert.equal(heldStable.order.quoteFinal, 999);
   assert.equal(heldStable.order.savingsAmount, 0);
 });
 
@@ -1841,6 +1842,449 @@ test("B-1..B-6 regressions: authoritative NONE binding, Gemini amount whitelist,
   assert.equal(heldRush.order.quoteStandard, expectedWithoutRush);
   assert.equal(heldRush.order.quoteFinal, expectedWithoutRush);
   assert.equal(heldRush.order.savingsAmount, 0);
-  assert.ok(heldRush.waNotification.messageBody.includes("Estimasi total:"));
+  assert.ok(heldRush.waNotification.messageBody.includes("Estimasi Reguler:"));
   assert.ok(heldRush.waNotification.messageBody.includes("Temuan:"));
+});
+
+test("v5.0 Batch A (SEC-C1, H1, H2, H5, M1, M2, M4, L1), R2-03 (/cancel & preempt WA), and Batch C (F-1, F-2, F-3, F-5)", async () => {
+  const { NextRequest } = await import("next/server");
+  const { runAuditAgent, approveOrder, holdOrder, QueueConflictError } = await import("./runner");
+  const { validateGeminiSummaryAmounts } = await import("./gemini");
+  const { PATCH: patchPricing } = await import("@/app/api/pricing/route");
+  const { PATCH: patchInventory } = await import("@/app/api/inventory/route");
+  const { POST: postCancel } = await import("@/app/api/orders/[id]/cancel/route");
+  const { PATCH: patchPayment } = await import("@/app/api/orders/[id]/payment/route");
+  const { PATCH: patchJob } = await import("@/app/api/machine-jobs/[id]/route");
+  const { computeQueueVersion } = await import("@/db/queries");
+  const ws = `ws-v5-${Date.now()}`;
+
+  // SEC-C1: negation keeps isRush=false and preferEcoBw=false; approveOrder rejects isRush + rushDecision:null with 400
+  const negNote = parseCustomerNote(
+    "Tidak kilat, santai saja untuk persiapan sidang minggu depan. Jangan ubah link biru ke BW.",
+    { bindingType: "NONE", coverColor: "NONE", isRush: false, deadlineMinutesFromNow: 120 },
+  );
+  assert.equal(negNote.isRush, false);
+  assert.equal(negNote.preferEcoBw, false);
+
+  const negAudit = await runAuditAgent(
+    {
+      inspection: makeInspection([
+        makePage({ pageNumber: 1, colorType: "ACCIDENTAL_COLOR", colorRatio: 0.01 }),
+      ]),
+      customerName: "Siti Negasi",
+      customerPhone: "0812-0000-0201",
+      bindingType: "NONE",
+      coverColor: "NONE",
+      isRush: false,
+      customerNote: "Tidak kilat, sidang minggu depan. Jangan ubah link biru ke BW.",
+      deadlineMinutesFromNow: 120,
+    },
+    ws,
+  );
+  assert.equal(negAudit.order.isRush, false);
+  assert.equal(negAudit.quote.rushFee, 0);
+  assert.equal(negAudit.order.quoteFinal, negAudit.order.quoteStandard);
+
+  const rushNullTest = await runAuditAgent(
+    {
+      inspection: makeInspection([makePage({ pageNumber: 1, colorType: "BW" })]),
+      customerName: "Kilat Tanpa Pilihan",
+      customerPhone: "0812-0000-0202",
+      bindingType: "NONE",
+      coverColor: "NONE",
+      isRush: true,
+      deadlineMinutesFromNow: 30,
+    },
+    ws,
+  );
+  await assert.rejects(
+    () =>
+      approveOrder(
+        rushNullTest.order.id,
+        {
+          convertAccidentalColorToBw: false,
+          autoScaleNarrowMargin: false,
+          splitPaperTrays: false,
+          rushDecision: null,
+        },
+        { workspaceId: ws, expectedQueueVersion: rushNullTest.queueVersion },
+      ),
+    (err: unknown) => (err as { status?: number })?.status === 400,
+  );
+
+  // SEC-H5: on-time rush order does not emit REGULAR_DEADLINE_DELAY
+  const now = new Date("2026-12-30T04:00:00.000Z");
+  const at = (m: number) => new Date(now.getTime() + m * 60_000).toISOString();
+  const rushOnTime = simulateMachineSchedule({
+    inspection: makeInspection([makePage({ pageNumber: 1 })]),
+    bindingType: "LAKBAN",
+    isRush: true,
+    existingOrders: [
+      { id: "o-wait", orderCode: "#CT-090", customerName: "A", deadlineAt: at(120), status: "APPROVED" },
+    ],
+    existingJobs: [
+      { id: "j-wait", orderId: "o-wait", machineType: "BINDING_STATION", pageRanges: "1", paperSize: "A4", estimatedMinutes: 40, startAt: at(0), endAt: at(40), status: "QUEUED", isDelayed: false },
+    ],
+    now,
+    newOrderDeadlineAt: at(20),
+  });
+  assert.equal(rushOnTime.hasConflict, false);
+  const rushOnTimeRisks = detectPrintRisks(
+    makeInspection([makePage({ pageNumber: 1 })]),
+    "LAKBAN",
+    [],
+    rushOnTime,
+  );
+  assert.ok(!rushOnTimeRisks.some((r) => r.code === "REGULAR_DEADLINE_DELAY"));
+
+  // SEC-M1: stricter validateGeminiSummaryAmounts
+  const quoteM1 = calculatePrintQuote(
+    makeInspection([makePage({ pageNumber: 1, colorType: "BW" })]),
+    PRICING_RULES,
+    "SOFT_COVER",
+    false,
+    false,
+  );
+  assert.equal(validateGeminiSummaryAmounts("Total Rp0 (gratis)", quoteM1), false);
+  assert.equal(validateGeminiSummaryAmounts("Biaya Rp0,5 juta", quoteM1), false);
+  assert.equal(validateGeminiSummaryAmounts("Estimasi Rp12.300 juta", quoteM1), false);
+  assert.equal(validateGeminiSummaryAmounts("Total IDR 999.000", quoteM1), false);
+  assert.equal(validateGeminiSummaryAmounts("Total 999.000 rupiah", quoteM1), false);
+  assert.equal(validateGeminiSummaryAmounts("File erp2.pdf total Rp. 12.300 (jilid Rp12.000)", quoteM1), true);
+
+  // SEC-M2: cleaner unsupportedDirectives (ignores negations, 1 rangkap, 2 kali cek; catches Indonesian print directives)
+  const cleanM2 = parseCustomerNote(
+    "Cetak 1 rangkap. Tanpa laminating, tidak bolak-balik, tidak usah nota, 2 kali cek margin.",
+    { bindingType: "NONE", coverColor: "NONE", isRush: false, deadlineMinutesFromNow: 60 },
+  );
+  assert.deepEqual(cleanM2.unsupportedDirectives, []);
+
+  const dirtyM2 = parseCustomerNote(
+    "3x, 2 eksemplar, ring kawat, A5 100 gsm, halaman 5-10 aja warna, sisanya BW, jam 2 siang",
+    { bindingType: "NONE", coverColor: "NONE", isRush: false, deadlineMinutesFromNow: 60 },
+  );
+  const dirtyText = (dirtyM2.unsupportedDirectives ?? []).join(" | ").toLowerCase();
+  assert.ok(dirtyText.includes("ring kawat"));
+  assert.ok(dirtyText.includes("a5"));
+  assert.ok(dirtyText.includes("100 gsm"));
+  assert.ok(dirtyText.includes("jam 2 siang"));
+
+  // SEC-M4: per-sub-job isDelayed & NaN-safe sort
+  const perm = simulateMachineSchedule({
+    inspection: makeInspection([makePage({ pageNumber: 1 })]),
+    bindingType: "LAKBAN",
+    isRush: true,
+    existingOrders: [
+      { id: "o-bad", orderCode: "#CT-BAD", customerName: "Bad", deadlineAt: at(10), status: "APPROVED", createdAt: "invalid-date" },
+      { id: "o-14", orderCode: "#CT-014", customerName: "Budi", deadlineAt: at(10), status: "APPROVED", createdAt: at(-5) },
+    ],
+    existingJobs: [
+      { id: "j-bad", orderId: "o-bad", machineType: "BW_PRINTER", pageRanges: "1", paperSize: "A4", estimatedMinutes: 1, startAt: "not-a-date", endAt: "not-a-date", status: "QUEUED", isDelayed: false },
+      { id: "j-14-bw", orderId: "o-14", machineType: "BW_PRINTER", pageRanges: "1", paperSize: "A4", estimatedMinutes: 1, startAt: at(0), endAt: at(1), status: "QUEUED", isDelayed: false },
+      { id: "j-14-bind", orderId: "o-14", machineType: "BINDING_STATION", pageRanges: "1", paperSize: "A4", estimatedMinutes: 15, startAt: at(1), endAt: at(16), status: "QUEUED", isDelayed: false },
+    ],
+    now,
+    newOrderDeadlineAt: at(30),
+  });
+  assert.ok(perm.hasConflict);
+  const { replannedExistingJobs } = (await import("./scheduler")).computeScheduleWithReplan({
+    inspection: makeInspection([makePage({ pageNumber: 1 })]),
+    bindingType: "LAKBAN",
+    isRush: true,
+    existingOrders: [
+      { id: "o-14", orderCode: "#CT-014", customerName: "Budi", deadlineAt: at(10), status: "APPROVED" },
+    ],
+    existingJobs: [
+      { id: "j-14-bw", orderId: "o-14", machineType: "BW_PRINTER", pageRanges: "1", paperSize: "A4", estimatedMinutes: 1, startAt: at(0), endAt: at(1), status: "QUEUED", isDelayed: false },
+      { id: "j-14-bind", orderId: "o-14", machineType: "BINDING_STATION", pageRanges: "1", paperSize: "A4", estimatedMinutes: 15, startAt: at(1), endAt: at(16), status: "QUEUED", isDelayed: false },
+    ],
+    now,
+    newOrderDeadlineAt: at(30),
+  });
+  assert.equal(replannedExistingJobs.find((j) => j.id === "j-14-bw")?.isDelayed, false);
+  assert.equal(replannedExistingJobs.find((j) => j.id === "j-14-bind")?.isDelayed, true);
+
+  // SEC-L1: no-op PATCH /api/pricing does not bump workspace_revisions
+  const qvBeforeNoop = await computeQueueVersion(ws);
+  const noopRes = await patchPricing(
+    new NextRequest("http://localhost/api/pricing", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ ruleKey: "BW_A4", unitPrice: DEFAULT_PRICING.BW_A4 }),
+    }),
+  );
+  assert.equal(noopRes.status, 200);
+  const qvAfterNoop = await computeQueueVersion(ws);
+  assert.equal(qvAfterNoop, qvBeforeNoop);
+
+  // SEC-H1 & SEC-H2: hold 409 keeps rush conflict without rushFee; retry persists live price & STOCK_INSUFFICIENT
+  const rushConflictAudit = await runAuditAgent(
+    {
+      inspection: makeInspection(
+        Array.from({ length: 50 }, (_, i) =>
+          makePage({ pageNumber: i + 1, colorType: i < 4 ? "FULL_COLOR" : "BW", colorRatio: i < 4 ? 0.2 : 0 }),
+        ),
+      ),
+      customerName: "Nadia Konflik",
+      customerPhone: "0812-0000-0203",
+      bindingType: "HARD_COVER",
+      coverColor: "BIRU",
+      isRush: true,
+      deadlineMinutesFromNow: 30,
+    },
+    ws,
+  );
+  await patchPricing(
+    new NextRequest("http://localhost/api/pricing", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ ruleKey: "BW_A4", unitPrice: 1000 }),
+    }),
+  );
+  await patchInventory(
+    new NextRequest("http://localhost/api/inventory", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ sku: "KERTAS_A4", stockQty: 5 }),
+    }),
+  );
+  let caughtConflict: InstanceType<typeof QueueConflictError> | null = null;
+  try {
+    await holdOrder(
+      rushConflictAudit.order.id,
+      "Cek ulang",
+      { rushDecision: "HOLD_AND_WA" },
+      ws,
+      { expectedQueueVersion: rushConflictAudit.queueVersion },
+    );
+  } catch (err) {
+    if (err instanceof QueueConflictError) caughtConflict = err;
+    else throw err;
+  }
+  assert.ok(caughtConflict, "Expected QueueConflictError on stale hold");
+  assert.equal(caughtConflict.payload.refreshed.quote.rushFee, 0);
+  assert.equal(caughtConflict.payload.refreshed.schedule.hasConflict, true);
+  assert.ok(
+    caughtConflict.payload.refreshed.risks.some((r) => r.code === "RUSH_DEADLINE_CONFLICT"),
+  );
+  const retriedHold = await holdOrder(
+    rushConflictAudit.order.id,
+    "Konfirmasi stok & tarif baru",
+    { rushDecision: "HOLD_AND_WA" },
+    ws,
+    { expectedQueueVersion: caughtConflict.payload.currentQueueVersion },
+  );
+  assert.ok(retriedHold.order.risks.some((r) => r.code === "STOCK_INSUFFICIENT"));
+  assert.ok(retriedHold.waNotification.messageBody.includes("Stok"));
+  assert.equal(retriedHold.order.quoteFinal, caughtConflict.payload.refreshed.quote.standardTotal);
+
+  // R2-03: POST /api/orders/[id]/cancel transitions HELD -> REJECTED, blocks APPROVED with 409
+  const cancelHeldRes = await postCancel(
+    new NextRequest(`http://localhost/api/orders/${retriedHold.order.id}/cancel`, {
+      method: "POST",
+      headers: { cookie: `ct_workspace_id=${ws}` },
+    }),
+    { params: Promise.resolve({ id: retriedHold.order.id }) },
+  );
+  assert.equal(cancelHeldRes.status, 200);
+  const cancelHeldBody = (await cancelHeldRes.json()) as { order: { status: string } };
+  assert.equal(cancelHeldBody.order.status, "REJECTED");
+
+  const approvedSeedId = `${ws}__ord-ct-012`;
+  const cancelApprovedRes = await postCancel(
+    new NextRequest(`http://localhost/api/orders/${approvedSeedId}/cancel`, {
+      method: "POST",
+      headers: { cookie: `ct_workspace_id=${ws}` },
+    }),
+    { params: Promise.resolve({ id: approvedSeedId }) },
+  );
+  assert.equal(cancelApprovedRes.status, 409);
+
+  // F-1: 12 hal. x 5 rangkap DUPLEX STEPLES -> 30 physical sheets, 5 x 2000 = Rp10.000 binding
+  await patchInventory(
+    new NextRequest("http://localhost/api/inventory", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ sku: "KERTAS_A4", stockQty: 500, lowStockThreshold: 120 }),
+    }),
+  );
+  const f1Pages = Array.from({ length: 12 }, (_, i) => makePage({ pageNumber: i + 1, colorType: "BW" }));
+  const f1Quote = calculatePrintQuote(makeInspection(f1Pages), PRICING_RULES, "STEPLES", false, false, {
+    copies: 5,
+    printMode: "DUPLEX",
+  });
+  assert.equal(f1Quote.bindingFee, 10000);
+  assert.equal(f1Quote.standardTotal, 12 * 5 * 300 + 10000);
+  const f1Stock = checkConsumableStock(
+    makeInspection(f1Pages),
+    "STEPLES",
+    "NONE",
+    [{ id: "i1", sku: "KERTAS_A4", name: "Kertas A4", category: "PAPER", stockQty: 500, unit: "lbr", lowStockThreshold: 120 }],
+    { copies: 5, printMode: "DUPLEX" },
+  );
+  assert.equal(f1Stock[0].required, 30);
+
+  // F-2: splitPaperTrays emits separate A4 & F4 BW jobs; PATCH /api/machine-jobs/[id] advances QUEUED -> IN_PROGRESS -> COMPLETED
+  await patchInventory(
+    new NextRequest("http://localhost/api/inventory", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ sku: "KERTAS_F4", stockQty: 100 }),
+    }),
+  );
+  const f2Audit = await runAuditAgent(
+    {
+      inspection: makeInspection([
+        makePage({ pageNumber: 1, paperSize: "A4", colorType: "BW" }),
+        makePage({ pageNumber: 2, paperSize: "F4", colorType: "BW" }),
+      ]),
+      customerName: "Tray Split",
+      customerPhone: "0812-0000-0204",
+      bindingType: "NONE",
+      coverColor: "NONE",
+      isRush: false,
+      deadlineMinutesFromNow: 90,
+    },
+    ws,
+  );
+  const f2Approved = await approveOrder(
+    f2Audit.order.id,
+    {
+      convertAccidentalColorToBw: false,
+      autoScaleNarrowMargin: false,
+      splitPaperTrays: true,
+      rushDecision: null,
+    },
+    { workspaceId: ws, expectedQueueVersion: f2Audit.queueVersion },
+  );
+  const bwTrayJobs = f2Approved.order.machineJobs.filter((j) => j.machineType === "BW_PRINTER");
+  assert.equal(bwTrayJobs.length, 2);
+  assert.deepEqual(
+    bwTrayJobs.map((j) => j.paperSize).sort(),
+    ["A4", "F4"],
+  );
+  const jStartRes = await patchJob(
+    new NextRequest(`http://localhost/api/machine-jobs/${bwTrayJobs[0].id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ status: "IN_PROGRESS" }),
+    }),
+    { params: Promise.resolve({ id: bwTrayJobs[0].id }) },
+  );
+  assert.equal(jStartRes.status, 200);
+  const jDoneRes = await patchJob(
+    new NextRequest(`http://localhost/api/machine-jobs/${bwTrayJobs[0].id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ status: "COMPLETED" }),
+    }),
+    { params: Promise.resolve({ id: bwTrayJobs[0].id }) },
+  );
+  assert.equal(jDoneRes.status, 200);
+
+  // F-5: PATCH /api/orders/[id]/payment updates paymentStatus without changing queueVersion
+  const qvBeforePay = await computeQueueVersion(ws);
+  const payRes = await patchPayment(
+    new NextRequest(`http://localhost/api/orders/${f2Approved.order.id}/payment`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ paymentStatus: "PAID" }),
+    }),
+    { params: Promise.resolve({ id: f2Approved.order.id }) },
+  );
+  assert.equal(payRes.status, 200);
+  const payBody = (await payRes.json()) as { order: { paymentStatus: string } };
+  assert.equal(payBody.order.paymentStatus, "PAID");
+  assert.equal(await computeQueueVersion(ws), qvBeforePay);
+
+  // SEC-M5: normalizeWaMePhone handles 00, +620, 62-0 prefixes and rejects invalid placeholders
+  const { normalizeWaMePhone } = await import("../format");
+  assert.equal(normalizeWaMePhone("006281234567890"), "6281234567890");
+  assert.equal(normalizeWaMePhone("+62081234567890"), "6281234567890");
+  assert.equal(normalizeWaMePhone("62-0812-3456-7890"), "6281234567890");
+  assert.equal(normalizeWaMePhone("-"), "");
+
+  // F-3: PATCH /api/inventory negative delta below 0 returns HTTP 409 via trg_inventory_non_negative
+  await patchInventory(
+    new NextRequest("http://localhost/api/inventory", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ sku: "KERTAS_F4", stockQty: 5 }),
+    }),
+  );
+  const negDeltaRes = await patchInventory(
+    new NextRequest("http://localhost/api/inventory", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ sku: "KERTAS_F4", deltaQty: -10 }),
+    }),
+  );
+  assert.equal(negDeltaRes.status, 409);
+
+  // SEC-L1: inverted pricing (BW_A4 > COLOR_A4) keeps quoteFinal === standardTotal & savingsAmount === 0 across approve and hold
+  await patchPricing(
+    new NextRequest("http://localhost/api/pricing", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ ruleKey: "BW_A4", unitPrice: 2000 }),
+    }),
+  );
+  await patchPricing(
+    new NextRequest("http://localhost/api/pricing", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ ruleKey: "COLOR_A4", unitPrice: 1000 }),
+    }),
+  );
+  const invInspection = makeInspection([
+    makePage({ pageNumber: 1, paperSize: "A4", colorType: "ACCIDENTAL_COLOR", colorRatio: 0.01 }),
+    makePage({ pageNumber: 2, paperSize: "A4", colorType: "BW" }),
+  ]);
+  const invAuditApprove = await runAuditAgent(
+    {
+      inspection: invInspection,
+      customerName: "Inverted Approve",
+      customerPhone: "0812-0000-0205",
+      bindingType: "NONE",
+      coverColor: "NONE",
+      isRush: false,
+      deadlineMinutesFromNow: 90,
+    },
+    ws,
+  );
+  assert.equal(invAuditApprove.order.savingsAmount, 0);
+  const invApproved = await approveOrder(
+    invAuditApprove.order.id,
+    {
+      convertAccidentalColorToBw: true,
+      autoScaleNarrowMargin: false,
+      splitPaperTrays: false,
+      rushDecision: null,
+    },
+    { workspaceId: ws, expectedQueueVersion: invAuditApprove.queueVersion },
+  );
+  assert.equal(invApproved.order.quoteFinal, invApproved.order.quoteStandard);
+  assert.equal(invApproved.order.savingsAmount, 0);
+
+  const invAuditHold = await runAuditAgent(
+    {
+      inspection: invInspection,
+      customerName: "Inverted Hold",
+      customerPhone: "0812-0000-0206",
+      bindingType: "NONE",
+      coverColor: "NONE",
+      isRush: false,
+      deadlineMinutesFromNow: 90,
+    },
+    ws,
+  );
+  const invHeld = await holdOrder(
+    invAuditHold.order.id,
+    "Cek harga terbalik",
+    { convertAccidentalColorToBw: true },
+    ws,
+    { expectedQueueVersion: invAuditHold.queueVersion },
+  );
+  assert.equal(invHeld.order.quoteFinal, invHeld.order.quoteStandard);
+  assert.equal(invHeld.order.savingsAmount, 0);
 });

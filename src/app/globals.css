@@ -145,3 +145,29 @@ html {
     scroll-behavior: auto !important;
   }
 }
+
+@media print {
+  header,
+  footer,
+  nav,
+  [role="dialog"],
+  [role="status"],
+  [role="alert"],
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #FFFFFF !important;
+    color: #0F172A !important;
+  }
+  .print-receipt-only {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: 420px !important;
+    margin: 0 auto !important;
+    padding: 16px !important;
+    border: 1px solid #0F172A !important;
+    background: #FFFFFF !important;
+  }
+}

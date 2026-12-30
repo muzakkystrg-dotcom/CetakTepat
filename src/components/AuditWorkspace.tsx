@@ -17,6 +17,8 @@ import {
   formatRupiah,
   formatTimeWib,
   orderStatusLabel,
+  paymentStatusLabel,
+  printModeLabel,
 } from "@/lib/format";
 import type {
   BindingType,
@@ -28,8 +30,10 @@ import type {
   OrderWithDetails,
   PageInspection,
   ParsedCustomerNote,
+  PaymentStatus,
   PdfInspectionResult,
   PricingRuleRecord,
+  PrintMode,
   QuoteBreakdown,
   RiskItem,
   RushDecision,
@@ -64,6 +68,8 @@ export interface AuditFormState {
   customerPhone: string;
   bindingType: BindingType;
   coverColor: CoverColor;
+  copies: number;
+  printMode: PrintMode;
   isRush: boolean;
   deadlineMinutesFromNow: number;
   customerNote: string;
@@ -132,6 +138,9 @@ interface AuditWorkspaceProps {
   onReviseOrder: (order: OrderWithDetails) => void;
   onApprove: () => void;
   onHold: () => void;
+  onCancelOrder: () => void;
+  onUpdatePaymentStatus: (orderId: string, status: PaymentStatus) => Promise<void>;
+  onPrintReceipt: (order: OrderWithDetails) => void;
   onOpenPagePreview: (page: PageInspection) => void;
   onOpenWa: (notification: WaNotificationRecord) => void;
   onJumpToQueue: () => void;
@@ -310,6 +319,9 @@ export function AuditWorkspace({
   onReviseOrder,
   onApprove,
   onHold,
+  onCancelOrder,
+  onUpdatePaymentStatus,
+  onPrintReceipt,
   onOpenPagePreview,
   onOpenWa,
   onJumpToQueue,
@@ -324,6 +336,7 @@ export function AuditWorkspace({
   const [deadlineDraft, setDeadlineDraft] = useState(String(form.deadlineMinutesFromNow));
   const [deadlineHint, setDeadlineHint] = useState<string | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileAuditTab>("keputusan");
+  const [manualNoteChecked, setManualNoteChecked] = useState(false);
 
   useEffect(() => {
     setDeadlineDraft(String(form.deadlineMinutesFromNow));
@@ -339,6 +352,7 @@ export function AuditWorkspace({
       setPageFilter("flagged");
       setShowAllFlagged(false);
       setShowAllLimit(12);
+      setManualNoteChecked(false);
     }
   }, [activeOrder?.id]);
 
@@ -356,6 +370,10 @@ export function AuditWorkspace({
   }, [activeOrder, activeInspection]);
 
   const effectiveBinding = activeOrder ? activeOrder.bindingType : form.bindingType;
+  const effectiveCopies = Math.max(1, activeOrder ? (activeOrder.copies ?? 1) : form.copies);
+  const effectivePrintMode: PrintMode = activeOrder
+    ? (activeOrder.printMode ?? "SINGLE_SIDED")
+    : form.printMode;
   const effectiveIsRush = activeOrder ? activeOrder.isRush : form.isRush;
   const bindingEnabled = effectiveBinding !== "NONE";
   const isLocked = activeOrder !== null && activeOrder.status !== "AWAITING_APPROVAL";
@@ -381,6 +399,7 @@ export function AuditWorkspace({
       effectiveBinding,
       rushApplied,
       effectiveDecisions.convertAccidentalColorToBw,
+      { copies: effectiveCopies, printMode: effectivePrintMode },
     );
   }, [
     displayInspection,
@@ -388,6 +407,8 @@ export function AuditWorkspace({
     effectiveBinding,
     rushApplied,
     effectiveDecisions.convertAccidentalColorToBw,
+    effectiveCopies,
+    effectivePrintMode,
   ]);
 
   const liveSplit = useMemo(() => {
@@ -396,8 +417,14 @@ export function AuditWorkspace({
       displayInspection,
       effectiveBinding,
       effectiveDecisions.convertAccidentalColorToBw,
+      effectiveCopies,
     );
-  }, [displayInspection, effectiveBinding, effectiveDecisions.convertAccidentalColorToBw]);
+  }, [
+    displayInspection,
+    effectiveBinding,
+    effectiveDecisions.convertAccidentalColorToBw,
+    effectiveCopies,
+  ]);
 
   const preferRefreshedQuote = Boolean(
     queueConflictMessage &&
@@ -453,12 +480,16 @@ export function AuditWorkspace({
     const bySku = new Map<string, InventoryItemRecord>();
     for (const item of inventory) bySku.set(item.sku, item);
 
-    let a4Req = 0;
-    let f4Req = 0;
+    let rawA4 = 0;
+    let rawF4 = 0;
     for (const p of displayInspection.pages) {
-      if (p.paperSize === "F4") f4Req++;
-      else a4Req++;
+      if (p.paperSize === "F4") rawF4++;
+      else rawA4++;
     }
+    const a4Req =
+      (effectivePrintMode === "DUPLEX" ? Math.ceil(rawA4 / 2) : rawA4) * effectiveCopies;
+    const f4Req =
+      (effectivePrintMode === "DUPLEX" ? Math.ceil(rawF4 / 2) : rawF4) * effectiveCopies;
 
     const liveStockChecks: Array<{
       sku: string;
@@ -507,11 +538,11 @@ export function AuditWorkspace({
         liveStockChecks.push({
           sku,
           name: item?.name ?? `Cover Jilid ${coverColor}`,
-          required: 1,
+          required: effectiveCopies,
           available: avail,
           unit: item?.unit ?? "pcs",
-          sufficient: avail >= 1,
-          lowStockAfter: avail - 1 <= threshold,
+          sufficient: avail >= effectiveCopies,
+          lowStockAfter: avail - effectiveCopies <= threshold,
         });
       }
     }
@@ -557,7 +588,7 @@ export function AuditWorkspace({
       });
     }
     return merged;
-  }, [activeOrder, displayInspection, effectiveBinding, inventory, rawRisks]);
+  }, [activeOrder, displayInspection, effectiveBinding, effectiveCopies, effectivePrintMode, inventory, rawRisks]);
 
   const effectiveSchedule = useMemo(() => {
     if (activeMeta?.schedule) return activeMeta.schedule;
@@ -597,7 +628,17 @@ export function AuditWorkspace({
 
   const hasMarginRisk = (displayInspection?.marginRiskPages.length ?? 0) > 0 && bindingEnabled;
   const hasAccidentalColor = (displayInspection?.accidentalColorPages ?? 0) > 0;
+  const hasEcoSavingsOption = Boolean(
+    hasAccidentalColor && (!liveQuote || liveQuote.ecoTotal < liveQuote.standardTotal),
+  );
   const hasMixedPaper = displayInspection?.hasMixedPaperSizes ?? false;
+  const hasUnsupportedDirective = displayRisks.some(
+    (r) => r.code === "UNSUPPORTED_NOTE_DIRECTIVE",
+  );
+  const needsManualNoteCheck =
+    hasUnsupportedDirective &&
+    activeOrder?.status === "AWAITING_APPROVAL" &&
+    !manualNoteChecked;
   const hasShortStock = Boolean(displayRisks.some((r) => r.code === "STOCK_INSUFFICIENT"));
   const needsShortStockBlock =
     hasShortStock && activeOrder?.status === "AWAITING_APPROVAL";
@@ -607,6 +648,33 @@ export function AuditWorkspace({
   );
   const showRushPanel = Boolean(activeOrder?.isRush || rushConflict);
   const potentialEcoSavings = liveQuote?.savingsAmount ?? 0;
+  const rushFeeRate =
+    pricingRules.find((r) => r.ruleKey === "RUSH_FEE")?.unitPrice ?? 5000;
+  const paperCounts = useMemo(() => {
+    let f4 = 0;
+    let letter = 0;
+    for (const p of displayInspection?.pages ?? []) {
+      if (p.paperSize === "F4") f4++;
+      else if (p.paperSize === "LETTER") letter++;
+    }
+    return { f4, letter };
+  }, [displayInspection?.pages]);
+  const mixedPaperLabel = useMemo(() => {
+    const names = (displayInspection?.paperSizes ?? []).map((s) =>
+      s === "LETTER" ? "Letter" : s === "OTHER" ? "Lainnya" : s,
+    );
+    return names.length > 1 ? names.join(" dan ") : "A4 dan F4";
+  }, [displayInspection?.paperSizes]);
+  const isCleanBwFastTrack = Boolean(
+    activeOrder?.status === "AWAITING_APPROVAL" &&
+      !hasMarginRisk &&
+      !hasAccidentalColor &&
+      !hasMixedPaper &&
+      !showRushPanel &&
+      !hasUnsupportedDirective &&
+      !needsShortStockBlock &&
+      displayRisks.every((r) => r.severity === "OK"),
+  );
 
   const liveQueueSummary = useMemo(() => {
     const active = machineJobs.filter(
@@ -769,8 +837,13 @@ export function AuditWorkspace({
           >
             {badge.label}
           </span>
-          <span className="shrink-0 text-[11px] font-medium text-[var(--color-muted-foreground)]">
-            {page.paperSize}
+          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[var(--color-muted-foreground)]">
+            {isMarginAlert && (
+              <span className="mono rounded-[var(--radius-sm)] bg-[var(--color-destructive)] px-1 py-0 text-[10px] font-bold leading-tight text-white">
+                15mm
+              </span>
+            )}
+            <span>{page.paperSize === "LETTER" ? "Letter" : page.paperSize === "OTHER" ? "Lain" : page.paperSize}</span>
           </span>
         </div>
 
@@ -801,11 +874,7 @@ export function AuditWorkspace({
                     left: `${linePct}%`,
                     borderLeft: "2px dashed var(--color-destructive)",
                   }}
-                >
-                  <span className="mono absolute top-1 left-1 rounded-[var(--radius-sm)] bg-[var(--color-destructive)] px-1 py-0 text-[11px] font-bold leading-tight text-white">
-                    15mm
-                  </span>
-                </div>
+                />
               )}
             </div>
           ) : (
@@ -948,7 +1017,7 @@ export function AuditWorkspace({
             })}
           </ol>
 
-          {(activeOrder || isAuditing) && (
+          {(traces.length > 0 || isAuditing) && (
             <button
               type="button"
               onClick={() => onTraceDrawerOpenChange(true)}
@@ -956,10 +1025,12 @@ export function AuditWorkspace({
             >
               <Terminal aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--color-primary)]" />
               <span className="sm:hidden">
-                Jejak ({traces.length})
+                {traces.length === 0 ? "Jejak..." : `Jejak (${traces.length})`}
               </span>
               <span className="hidden sm:inline">
-                Jejak Agen: {traces.length} langkah · {formatDurationMs(displayTotalMs)}
+                {traces.length === 0
+                  ? "Memproses..."
+                  : `Jejak Agen: ${traces.length} langkah · ${formatDurationMs(displayTotalMs)}`}
               </span>
             </button>
           )}
@@ -1003,7 +1074,7 @@ export function AuditWorkspace({
                 </div>
 
                 <p className="mt-4 text-sm font-semibold text-[var(--color-foreground)]">
-                  Tarik dan lepas file PDF di sini
+                  Ketuk atau seret file PDF ke sini
                 </p>
                 <p className="mt-1 text-xs text-[var(--color-muted-foreground)]">
                   Atau{" "}
@@ -1193,6 +1264,59 @@ export function AuditWorkspace({
                   )}
                 </div>
 
+                {/* F-1: Jumlah rangkap & mode cetak 1 Muka / Bolak-Balik */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label htmlFor="copies-count" className="block">
+                    <span className="text-xs font-semibold text-[var(--color-secondary)]">
+                      Jumlah rangkap
+                    </span>
+                    <input
+                      id="copies-count"
+                      name="copies"
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      max={100}
+                      value={form.copies}
+                      onChange={(e) => {
+                        const val = Number.parseInt(e.target.value, 10);
+                        onFormChange({
+                          ...form,
+                          copies: Number.isFinite(val) ? Math.min(100, Math.max(1, val)) : 1,
+                        });
+                      }}
+                      className="mt-1.5 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base font-medium text-[var(--color-foreground)] tabular-nums sm:min-h-[38px] sm:text-sm"
+                    />
+                  </label>
+
+                  <div>
+                    <span className="text-xs font-semibold text-[var(--color-secondary)]">
+                      Mode cetak
+                    </span>
+                    <div className="mt-1.5 grid grid-cols-2 gap-1 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-muted)] p-1">
+                      {(
+                        [
+                          { value: "SINGLE_SIDED" as PrintMode, label: "1 Muka" },
+                          { value: "DUPLEX" as PrintMode, label: "Bolak-Balik" },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => onFormChange({ ...form, printMode: opt.value })}
+                          className={`min-h-[44px] rounded-[var(--radius-sm)] px-2 text-xs font-semibold transition-colors sm:min-h-[32px] ${
+                            form.printMode === opt.value
+                              ? "bg-[var(--color-card)] text-[var(--color-primary)]"
+                              : "text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)]"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
                 <div>
                   <span className="text-xs font-semibold text-[var(--color-secondary)]">
                     Prioritas
@@ -1250,8 +1374,8 @@ export function AuditWorkspace({
                         name="deadlineMinutesFromNow"
                         type="number"
                         inputMode="numeric"
-                        min={15}
-                        max={720}
+                        min={5}
+                        max={10080}
                         step={5}
                         aria-describedby="deadline-hint"
                         value={deadlineDraft}
@@ -1263,8 +1387,8 @@ export function AuditWorkspace({
                           if (
                             raw !== "" &&
                             Number.isFinite(parsed) &&
-                            parsed >= 15 &&
-                            parsed <= 720
+                            parsed >= 5 &&
+                            parsed <= 10080
                           ) {
                             onFormChange({
                               ...form,
@@ -1277,18 +1401,18 @@ export function AuditWorkspace({
                           const parsed = Number(deadlineDraft);
                           if (trimmed === "" || !Number.isFinite(parsed)) {
                             setDeadlineDraft("60");
-                            setDeadlineHint("Diatur ke default 60 menit (batas 15-720).");
+                            setDeadlineHint("Diatur ke default 60 menit (batas 5-10080).");
                             if (form.deadlineMinutesFromNow !== 60) {
                               onFormChange({ ...form, deadlineMinutesFromNow: 60 });
                             }
                             return;
                           }
                           const rounded = Math.round(parsed);
-                          const clamped = Math.min(720, Math.max(15, rounded));
+                          const clamped = Math.min(10080, Math.max(5, rounded));
                           setDeadlineDraft(String(clamped));
                           if (clamped !== rounded) {
                             setDeadlineHint(
-                              `Disesuaikan ke ${clamped} menit (batas 15-720).`,
+                              `Disesuaikan ke ${clamped} menit (maks. 7 hari / 10080 menit).`,
                             );
                           } else {
                             setDeadlineHint(null);
@@ -1307,6 +1431,31 @@ export function AuditWorkspace({
                       </span>
                     </div>
                   </label>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {[
+                      { label: "30 mnt", mins: 30 },
+                      { label: "60 mnt", mins: 60 },
+                      { label: "3 jam", mins: 180 },
+                      { label: "24 jam", mins: 1440 },
+                    ].map((preset) => (
+                      <button
+                        key={preset.mins}
+                        type="button"
+                        onClick={() => {
+                          setDeadlineDraft(String(preset.mins));
+                          setDeadlineHint(null);
+                          onFormChange({ ...form, deadlineMinutesFromNow: preset.mins });
+                        }}
+                        className={`min-h-[44px] rounded-[var(--radius-sm)] border px-2.5 text-xs font-medium tabular-nums transition-colors lg:min-h-[28px] ${
+                          form.deadlineMinutesFromNow === preset.mins
+                            ? "border-[var(--color-primary)] bg-[var(--color-primary-soft)] text-[var(--color-primary)]"
+                            : "border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-secondary)] hover:bg-[var(--color-muted)]"
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
                   <p
                     id="deadline-hint"
                     className={`mt-1 text-xs tabular-nums ${
@@ -1315,7 +1464,7 @@ export function AuditWorkspace({
                         : "text-[var(--color-muted-foreground)]"
                     }`}
                   >
-                    {deadlineHint ?? "Dari sekarang (batas 15 sampai 720 menit)."}
+                    {deadlineHint ?? "Dari sekarang (hingga 7 hari / 10.080 menit)."}
                   </p>
                 </div>
 
@@ -1441,8 +1590,8 @@ export function AuditWorkspace({
                 title={currentFileName}
                 className="truncate text-sm font-bold text-[var(--color-foreground)] tabular-nums"
               >
-                {currentFileName} · {displayInspection?.pageCount ?? activeOrder.pageCount} halaman ·{" "}
-                {displayInspection?.paperSizes.join(" + ") ?? "A4"} ·{" "}
+                {currentFileName} · {displayInspection?.pageCount ?? activeOrder.pageCount} hal. x{" "}
+                {effectiveCopies} ({printModeLabel(effectivePrintMode)}) ·{" "}
                 {bindingLabel(effectiveBinding)}
                 {coverSuffix}
               </h1>
@@ -1605,18 +1754,30 @@ export function AuditWorkspace({
                 <span className="rounded-[var(--radius-sm)] bg-[var(--color-primary-soft)] px-2.5 py-1 text-[var(--color-primary)]">
                   Warna Penuh: <strong className="font-semibold">{displayInspection?.fullColorPages ?? 0}</strong>
                 </span>
-                <span
-                  className={`rounded-[var(--radius-sm)] px-2.5 py-1 ${
-                    (displayInspection?.marginRiskPages.length ?? 0) > 0
-                      ? "bg-[var(--color-destructive-soft)] text-[var(--color-destructive-ink)]"
-                      : "bg-[var(--color-muted)] text-[var(--color-secondary)]"
-                  }`}
-                >
-                  Margin &lt;15mm:{" "}
-                  <strong className="font-semibold">
-                    {displayInspection?.marginRiskPages.length ?? 0}
-                  </strong>
-                </span>
+                {paperCounts.f4 > 0 && (
+                  <span className="rounded-[var(--radius-sm)] bg-[var(--color-accent-soft)] px-2.5 py-1 text-[var(--color-accent-ink)]">
+                    F4: <strong className="font-semibold">{paperCounts.f4}</strong>
+                  </span>
+                )}
+                {paperCounts.letter > 0 && (
+                  <span className="rounded-[var(--radius-sm)] bg-[var(--color-muted)] px-2.5 py-1 text-[var(--color-secondary)]">
+                    Letter: <strong className="font-semibold text-[var(--color-foreground)]">{paperCounts.letter}</strong>
+                  </span>
+                )}
+                {bindingEnabled && (
+                  <span
+                    className={`rounded-[var(--radius-sm)] px-2.5 py-1 ${
+                      (displayInspection?.marginRiskPages.length ?? 0) > 0
+                        ? "bg-[var(--color-destructive-soft)] text-[var(--color-destructive-ink)]"
+                        : "bg-[var(--color-muted)] text-[var(--color-secondary)]"
+                    }`}
+                  >
+                    Margin &lt;15mm:{" "}
+                    <strong className="font-semibold">
+                      {displayInspection?.marginRiskPages.length ?? 0}
+                    </strong>
+                  </span>
+                )}
               </div>
 
               {pageFilter === "flagged" && flaggedCount === 0 ? (
@@ -1744,12 +1905,30 @@ export function AuditWorkspace({
                     ) : (
                       <Lock aria-hidden="true" className="h-4 w-4 shrink-0" />
                     )}
-                    <span>Stop-Before-Print</span>
+                    <span>Cek Sebelum Cetak</span>
                   </div>
                   <span className="rounded-[var(--radius-sm)] bg-[var(--color-card)]/90 px-2 py-0.5 text-xs font-bold">
                     {orderStatusLabel(activeOrder.status)}
                   </span>
                 </div>
+
+                {/* F-4: Jalur Cepat BW banner for clean monochrome orders */}
+                {isCleanBwFastTrack && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-success-border)] bg-[var(--color-success-soft)] px-4 py-2.5 text-xs text-[var(--color-success-ink-strong)]">
+                    <span className="inline-flex items-center gap-1.5 font-semibold">
+                      <CheckCircle2 aria-hidden="true" className="h-4 w-4 shrink-0" />
+                      Jalur Cepat BW: Semua halaman aman, siap langsung cetak
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isCommitting}
+                      onClick={onApprove}
+                      className="min-h-[44px] rounded-[var(--radius-md)] bg-[var(--color-success)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50 lg:min-h-[32px]"
+                    >
+                      Setujui &amp; Terbitkan Tiket
+                    </button>
+                  </div>
+                )}
 
                 <div className="space-y-4 p-4">
                   {/* Catatan Pelanggan (Baca-saja) */}
@@ -1809,9 +1988,9 @@ export function AuditWorkspace({
                   )}
 
                   {/* Toggle Switch Interaktif */}
-                  {(hasAccidentalColor || hasMarginRisk || hasMixedPaper || needsShortStockBlock) && (
+                  {(hasEcoSavingsOption || hasMarginRisk || hasMixedPaper || needsShortStockBlock) && (
                     <div className="space-y-2">
-                      {hasAccidentalColor && (
+                      {hasEcoSavingsOption && (
                         <label
                           htmlFor="hitl-convert-eco"
                           className={`flex min-h-[44px] items-start justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2.5 text-xs transition-colors ${
@@ -1905,7 +2084,7 @@ export function AuditWorkspace({
                               }
                             />
                             <span className="leading-snug text-[var(--color-foreground)]">
-                              Pisahkan baki kertas A4 dan F4 di tiket mesin
+                              Pisahkan baki kertas {mixedPaperLabel} di tiket mesin
                             </span>
                           </span>
                           <span className="shrink-0 text-xs font-medium text-[var(--color-muted-foreground)]">
@@ -1940,13 +2119,27 @@ export function AuditWorkspace({
                     </div>
                   )}
 
-                  {/* Simulasi Konflik Order Kilat */}
+                  {/* Panel Order Kilat (R2-02: amber/neutral when no conflict, red when conflict) */}
                   {showRushPanel && (
-                    <div className="space-y-2.5 rounded-[var(--radius-md)] border border-[var(--color-destructive-border)] bg-[var(--color-destructive-surface-subtle)] p-3 text-xs">
+                    <div
+                      className={`space-y-2.5 rounded-[var(--radius-md)] border p-3 text-xs ${
+                        rushConflict
+                          ? "border-[var(--color-destructive-border)] bg-[var(--color-destructive-surface-subtle)]"
+                          : "border-[var(--color-accent-border)] bg-[var(--color-accent-soft)]/50"
+                      }`}
+                    >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 font-bold text-[var(--color-destructive-ink)]">
+                        <div
+                          className={`flex items-center gap-1.5 font-bold ${
+                            rushConflict
+                              ? "text-[var(--color-destructive-ink)]"
+                              : "text-[var(--color-accent-ink)]"
+                          }`}
+                        >
                           <Clock aria-hidden="true" className="h-3.5 w-3.5" />
-                          Simulasi konflik order kilat
+                          {rushConflict
+                            ? "Simulasi konflik order kilat"
+                            : "Pengaturan prioritas order kilat"}
                         </div>
                         <button
                           type="button"
@@ -2061,10 +2254,29 @@ export function AuditWorkspace({
                     />
                   </label>
 
-                  {/* Tray Ringkasan Harga, ETA & Split 3 Mesin */}
-                  <div className="space-y-3 rounded-[var(--radius-md)] bg-[var(--color-muted)] p-4">
+                  {/* R2-04: Mandatory manual confirmation for UNSUPPORTED_NOTE_DIRECTIVE */}
+                  {hasUnsupportedDirective && activeOrder.status === "AWAITING_APPROVAL" && (
+                    <label
+                      htmlFor="manual-note-check"
+                      className="flex min-h-[44px] cursor-pointer items-start gap-2.5 rounded-[var(--radius-md)] border border-[var(--color-accent-border)] bg-[var(--color-accent-soft)] px-3 py-2.5 text-xs font-medium text-[var(--color-accent-ink)]"
+                    >
+                      <input
+                        id="manual-note-check"
+                        type="checkbox"
+                        checked={manualNoteChecked}
+                        onChange={(e) => setManualNoteChecked(e.target.checked)}
+                        className="mt-0.5 accent-[var(--color-primary)]"
+                      />
+                      <span>
+                        Saya sudah mengecek catatan khusus pelanggan secara manual.
+                      </span>
+                    </label>
+                  )}
+
+                  {/* F-4: Sticky bottom summary + CTA tray for 1280x720 desktop */}
+                  <div className="space-y-3 rounded-[var(--radius-md)] bg-[var(--color-muted)] p-3.5 lg:sticky lg:bottom-0 lg:z-10 lg:border lg:border-[var(--color-border)] lg:bg-[var(--color-card)]">
                     {currentEtaIso && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border)] pb-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border)] pb-2 text-xs">
                         <span className="inline-flex items-center gap-1.5 text-[var(--color-secondary)]">
                           <Clock
                             aria-hidden="true"
@@ -2132,41 +2344,42 @@ export function AuditWorkspace({
                       </div>
                     )}
 
+                    {/* R2-06: Clear per-line quote breakdown */}
+                    {liveQuote && liveQuote.lines.length > 0 && (
+                      <ul className="space-y-1 border-t border-[var(--color-border)] pt-2 text-[11px] text-[var(--color-secondary)] tabular-nums">
+                        {liveQuote.lines.map((line, idx) => (
+                          <li key={`${line.label}-${idx}`} className="flex justify-between gap-2">
+                            <span className="truncate">
+                              {line.label} ({line.qty} x {formatRupiah(line.unitPrice)})
+                            </span>
+                            <span className="shrink-0 font-medium text-[var(--color-foreground)]">
+                              {formatRupiah(line.subtotal)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
                     <div className="flex flex-wrap items-end justify-between gap-2 pt-0.5">
                       <div>
                         <div className="text-xs text-[var(--color-muted-foreground)] tabular-nums">
-                          Total ({activeOrder.pageCount} hal. ·{" "}
+                          Total ({activeOrder.pageCount} hal. x {effectiveCopies} ·{" "}
                           {bindingLabel(activeOrder.bindingType)})
                         </div>
-                        {liveQuote && (
+                        {showRushPanel && !rushApplied && activeOrder.status === "AWAITING_APPROVAL" && (
                           <div className="mt-0.5 text-[11px] text-[var(--color-muted-foreground)] tabular-nums">
-                            Cetak{" "}
-                            {formatRupiah(
-                              Math.max(
-                                0,
-                                liveQuote.standardTotal -
-                                  liveQuote.bindingFee -
-                                  liveQuote.rushFee,
-                              ),
-                            )}
-                            {liveQuote.bindingFee > 0
-                              ? ` + Jilid ${formatRupiah(liveQuote.bindingFee)}`
-                              : ""}
-                            {liveQuote.rushFee > 0
-                              ? ` + Kilat ${formatRupiah(liveQuote.rushFee)}`
-                              : ""}
-                            {displaySavings > 0
-                              ? ` - Hemat ${formatRupiah(displaySavings)}`
-                              : ""}
+                            Estimasi Reguler: {formatRupiah(displayFinalTotal)} (atau Kilat +
+                            {formatRupiah(rushFeeRate)} ={" "}
+                            {formatRupiah(displayFinalTotal + rushFeeRate)})
                           </div>
                         )}
                         {displaySavings > 0 && (
-                          <div className="mt-1 flex items-center gap-2 tabular-nums">
+                          <div className="mt-1 flex flex-wrap items-center gap-2 tabular-nums">
                             <span className="text-xs text-[var(--color-muted-foreground)] line-through">
                               {formatRupiah(displayStandardTotal)}
                             </span>
                             <span className="rounded-[var(--radius-sm)] bg-[var(--color-success-soft)] px-2 py-0.5 text-xs font-bold text-[var(--color-success-ink)]">
-                              Hemat {formatRupiah(displaySavings)}
+                              Hemat {formatRupiah(displaySavings)} dari konversi link biru
                             </span>
                           </div>
                         )}
@@ -2175,6 +2388,75 @@ export function AuditWorkspace({
                         {formatRupiah(displayFinalTotal)}
                       </div>
                     </div>
+
+                    {/* Desktop Action Buttons inside sticky tray */}
+                    {activeOrder.status === "AWAITING_APPROVAL" && (
+                      showRushPanel ? (
+                        <div className="hidden pt-1 lg:flex">
+                          <button
+                            type="button"
+                            disabled={
+                              isCommitting ||
+                              (effectiveDecisions.rushDecision !== "HOLD_AND_WA" &&
+                                (needsShortStockBlock || needsManualNoteCheck))
+                            }
+                            onClick={
+                              effectiveDecisions.rushDecision === "HOLD_AND_WA"
+                                ? onHold
+                                : onApprove
+                            }
+                            className={`inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-[var(--radius-md)] px-4 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                              effectiveDecisions.rushDecision === "HOLD_AND_WA"
+                                ? "border border-[var(--color-accent)] bg-[var(--color-accent-soft)] text-[var(--color-accent-ink)] hover:opacity-90"
+                                : "bg-[var(--color-primary)] text-white hover:bg-[var(--color-primary-hover)]"
+                            }`}
+                          >
+                            {effectiveDecisions.rushDecision === "HOLD_AND_WA" ? (
+                              <MessageSquare aria-hidden="true" className="h-3.5 w-3.5" />
+                            ) : (
+                              <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5" />
+                            )}
+                            {isCommitting
+                              ? "Memproses..."
+                              : effectiveDecisions.rushDecision === "HOLD_AND_WA"
+                                ? "Tahan Order & Siapkan Pesan WA"
+                                : effectiveDecisions.rushDecision === "REJECT_RUSH_TO_REGULAR"
+                                  ? "Setujui Reguler & Terbitkan Tiket"
+                                  : "Setujui Kilat & Terbitkan Tiket"}
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="hidden items-center justify-end gap-3 pt-1 lg:flex">
+                          <button
+                            type="button"
+                            disabled={isCommitting}
+                            onClick={onHold}
+                            className="inline-flex min-h-[40px] items-center gap-2 rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-4 py-2 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] disabled:opacity-50"
+                          >
+                            <MessageSquare aria-hidden="true" className="h-3.5 w-3.5" />
+                            {isCommitting ? "Memproses..." : "Tahan & Kirim WA"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isCommitting || needsShortStockBlock || needsManualNoteCheck}
+                            title={
+                              needsShortStockBlock
+                                ? "Stok bahan tidak mencukupi, restok terlebih dahulu atau tahan via WA"
+                                : needsManualNoteCheck
+                                  ? "Centang konfirmasi catatan khusus terlebih dahulu"
+                                  : undefined
+                            }
+                            onClick={onApprove}
+                            className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--color-primary)] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--color-primary-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5" />
+                            {isCommitting
+                              ? "Menerbitkan tiket..."
+                              : "Setujui & Terbitkan Tiket"}
+                          </button>
+                        </div>
+                      )
+                    )}
                   </div>
 
                   {/* Konflik Versi Antrean (HTTP 409) */}
@@ -2191,57 +2473,51 @@ export function AuditWorkspace({
                     </div>
                   )}
 
-                  {/* Desktop Action Buttons */}
-                  {activeOrder.status === "AWAITING_APPROVAL" && (
-                    <div className="hidden items-center justify-end gap-3 pt-1 lg:flex">
-                      <button
-                        type="button"
-                        disabled={isCommitting}
-                        onClick={onHold}
-                        className="inline-flex min-h-[40px] items-center gap-2 rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-4 py-2 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] disabled:opacity-50"
-                      >
-                        <MessageSquare aria-hidden="true" className="h-3.5 w-3.5" />
-                        {isCommitting ? "Memproses..." : "Tahan & Kirim WA"}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isCommitting || needsShortStockBlock}
-                        title={
-                          needsShortStockBlock
-                            ? "Stok bahan tidak mencukupi, restok terlebih dahulu atau tahan via WA"
-                            : undefined
-                        }
-                        onClick={onApprove}
-                        className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--color-primary)] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--color-primary-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5" />
-                        {isCommitting
-                          ? "Menerbitkan tiket..."
-                          : "Setujui & Terbitkan Tiket"}
-                      </button>
-                    </div>
-                  )}
-
                   {activeOrder.status === "APPROVED" && (
                     <div className="flex flex-col gap-2.5 rounded-[var(--radius-md)] border border-[var(--color-success-border)] bg-[var(--color-success-soft)] p-3 text-xs text-[var(--color-success-ink-strong)]">
-                      <div className="flex items-center gap-2 font-semibold">
-                        <CheckCircle2 aria-hidden="true" className="h-4 w-4 shrink-0" />
-                        Order disetujui. Stok bahan &amp; antrean 3 mesin telah diperbarui.
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                        <span className="flex items-center gap-2">
+                          <CheckCircle2 aria-hidden="true" className="h-4 w-4 shrink-0" />
+                          Order disetujui. Stok &amp; antrean telah diperbarui.
+                        </span>
+                        <select
+                          aria-label="Status pembayaran order"
+                          value={activeOrder.paymentStatus ?? "UNPAID"}
+                          onChange={(e) => {
+                            void onUpdatePaymentStatus(
+                              activeOrder.id,
+                              e.target.value as PaymentStatus,
+                            );
+                          }}
+                          className="min-h-[44px] rounded-[var(--radius-sm)] border border-[var(--color-success-border)] bg-[var(--color-card)] px-2 text-xs font-semibold text-[var(--color-foreground)] lg:min-h-[30px]"
+                        >
+                          <option value="UNPAID">{paymentStatusLabel("UNPAID")}</option>
+                          <option value="DP">{paymentStatusLabel("DP")}</option>
+                          <option value="PAID">{paymentStatusLabel("PAID")}</option>
+                        </select>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <a
                           href={`/api/orders/${activeOrder.id}/ticket`}
                           download={`Tiket-${activeOrder.orderCode.replace(/^#/, "")}.pdf`}
-                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--color-primary)] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--color-primary-hover)] sm:min-h-[34px]"
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--color-primary)] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--color-primary-hover)] lg:min-h-[34px]"
                         >
                           <Download aria-hidden="true" className="h-3.5 w-3.5" />
                           Unduh Tiket Kerja PDF
                         </a>
+                        <button
+                          type="button"
+                          onClick={() => onPrintReceipt(activeOrder)}
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3.5 py-1.5 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] lg:min-h-[34px]"
+                        >
+                          <Printer aria-hidden="true" className="h-3.5 w-3.5" />
+                          Cetak Struk
+                        </button>
                         {latestWa && (
                           <button
                             type="button"
                             onClick={() => onOpenWa(latestWa)}
-                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-success-border)] bg-[var(--color-card)] px-3.5 py-1.5 text-xs font-semibold text-[var(--color-success-ink)] transition-colors hover:bg-[var(--color-success-surface-subtle)] sm:min-h-[34px]"
+                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-success-border)] bg-[var(--color-card)] px-3.5 py-1.5 text-xs font-semibold text-[var(--color-success-ink)] transition-colors hover:bg-[var(--color-success-surface-subtle)] lg:min-h-[34px]"
                           >
                             <MessageSquare aria-hidden="true" className="h-3.5 w-3.5" />
                             Lihat preview WA
@@ -2254,7 +2530,7 @@ export function AuditWorkspace({
                   {activeOrder.status === "HELD" && (
                     <div className="flex flex-col gap-2.5 rounded-[var(--radius-md)] border border-[var(--color-accent-border)] bg-[var(--color-accent-soft)] p-3 text-xs text-[var(--color-accent-ink)]">
                       <div className="font-medium">
-                        Order ditahan untuk konfirmasi mahasiswa.{" "}
+                        Order ditahan untuk konfirmasi pelanggan.{" "}
                         <strong>Tidak ada stok atau antrean mesin yang diubah.</strong>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
@@ -2264,6 +2540,14 @@ export function AuditWorkspace({
                           className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--color-primary)] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--color-primary-hover)] lg:min-h-[34px]"
                         >
                           Buat Revisi / Order Baru
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isCommitting}
+                          onClick={onCancelOrder}
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-destructive-border)] bg-[var(--color-card)] px-3.5 py-1.5 text-xs font-semibold text-[var(--color-destructive-ink)] transition-colors hover:bg-[var(--color-destructive-soft)] disabled:opacity-50 lg:min-h-[34px]"
+                        >
+                          Batalkan Order
                         </button>
                         {latestWa && (
                           <button
@@ -2276,6 +2560,21 @@ export function AuditWorkspace({
                           </button>
                         )}
                       </div>
+                    </div>
+                  )}
+
+                  {activeOrder.status === "REJECTED" && (
+                    <div className="flex flex-col gap-2.5 rounded-[var(--radius-md)] border border-[var(--color-destructive-border)] bg-[var(--color-destructive-soft)] p-3 text-xs text-[var(--color-destructive-ink-strong)]">
+                      <div className="font-medium">
+                        Order ini telah dibatalkan. Tidak ada stok atau antrean mesin yang diubah.
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onReviseOrder(activeOrder)}
+                        className="inline-flex min-h-[44px] w-fit items-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--color-primary)] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--color-primary-hover)] lg:min-h-[34px]"
+                      >
+                        Buat Order Baru
+                      </button>
                     </div>
                   )}
                 </div>
@@ -2304,24 +2603,53 @@ export function AuditWorkspace({
                   </div>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-2">
+                {showRushPanel ? (
                   <button
                     type="button"
-                    disabled={isCommitting}
-                    onClick={onHold}
-                    className="inline-flex h-12 items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 text-xs font-semibold text-[var(--color-secondary)] disabled:opacity-50"
+                    disabled={
+                      isCommitting ||
+                      (effectiveDecisions.rushDecision !== "HOLD_AND_WA" &&
+                        (needsShortStockBlock || needsManualNoteCheck))
+                    }
+                    onClick={
+                      effectiveDecisions.rushDecision === "HOLD_AND_WA"
+                        ? onHold
+                        : onApprove
+                    }
+                    className={`inline-flex h-12 shrink-0 items-center justify-center rounded-[var(--radius-md)] px-4 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${
+                      effectiveDecisions.rushDecision === "HOLD_AND_WA"
+                        ? "border border-[var(--color-accent)] bg-[var(--color-accent-soft)] text-[var(--color-accent-ink)]"
+                        : "bg-[var(--color-primary)] text-white"
+                    }`}
                   >
-                    Tahan WA
+                    {isCommitting
+                      ? "Proses..."
+                      : effectiveDecisions.rushDecision === "HOLD_AND_WA"
+                        ? "Tahan & Siapkan WA"
+                        : effectiveDecisions.rushDecision === "REJECT_RUSH_TO_REGULAR"
+                          ? "Setujui Reguler"
+                          : "Setujui Kilat"}
                   </button>
-                  <button
-                    type="button"
-                    disabled={isCommitting || needsShortStockBlock}
-                    onClick={onApprove}
-                    className="inline-flex h-12 items-center justify-center rounded-[var(--radius-md)] bg-[var(--color-primary)] px-4 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {isCommitting ? "Proses..." : "Setujui Tiket"}
-                  </button>
-                </div>
+                ) : (
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isCommitting}
+                      onClick={onHold}
+                      className="inline-flex h-12 items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 text-xs font-semibold text-[var(--color-secondary)] disabled:opacity-50"
+                    >
+                      Tahan WA
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isCommitting || needsShortStockBlock || needsManualNoteCheck}
+                      onClick={onApprove}
+                      className="inline-flex h-12 items-center justify-center rounded-[var(--radius-md)] bg-[var(--color-primary)] px-4 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {isCommitting ? "Proses..." : "Setujui Tiket"}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}
