@@ -10,6 +10,7 @@ const nextConfig: NextConfig = {
   ...(isCloudflareBuild ? { images: { unoptimized: true } } : {}),
   webpack(config, { dev }) {
     if (isCloudflareBuild) {
+      config.cache = false;
       const d1DriverPath = resolve(process.cwd(), "src/db/d1.ts");
       config.resolve = config.resolve ?? {};
       config.resolve.alias = {
