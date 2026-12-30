@@ -45,7 +45,7 @@ export function Topbar({
             title="Meja Audit (1)"
             aria-current={activeTab === "audit" ? "page" : undefined}
             onClick={() => onTabChange("audit")}
-            className={`inline-flex min-h-[44px] min-w-0 shrink-0 items-center justify-center whitespace-nowrap border-b-2 px-2 text-xs transition-colors md:h-14 md:px-1 lg:text-sm ${
+            className={`inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center whitespace-nowrap border-b-2 px-2 text-xs transition-colors md:h-14 md:px-1 lg:text-sm ${
               activeTab === "audit"
                 ? "border-[var(--color-primary)] font-semibold text-[var(--color-primary)]"
                 : "border-transparent font-medium text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)]"
@@ -60,7 +60,7 @@ export function Topbar({
             title="Antrean 3 Mesin (2)"
             aria-current={activeTab === "queue" ? "page" : undefined}
             onClick={() => onTabChange("queue")}
-            className={`inline-flex min-h-[44px] min-w-0 shrink-0 items-center justify-center gap-1 whitespace-nowrap border-b-2 px-2 text-xs transition-colors md:h-14 md:gap-2 md:px-1 lg:text-sm ${
+            className={`inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1 whitespace-nowrap border-b-2 px-2 text-xs transition-colors md:h-14 md:gap-2 md:px-1 lg:text-sm ${
               activeTab === "queue"
                 ? "border-[var(--color-primary)] font-semibold text-[var(--color-primary)]"
                 : "border-transparent font-medium text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)]"
@@ -84,7 +84,7 @@ export function Topbar({
             title="Stok, Tarif & Log WA (3)"
             aria-current={activeTab === "inventory" ? "page" : undefined}
             onClick={() => onTabChange("inventory")}
-            className={`inline-flex min-h-[44px] min-w-0 shrink-0 items-center justify-center whitespace-nowrap border-b-2 px-2 text-xs transition-colors md:h-14 md:px-1 lg:text-sm ${
+            className={`inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center whitespace-nowrap border-b-2 px-2 text-xs transition-colors md:h-14 md:px-1 lg:text-sm ${
               activeTab === "inventory"
                 ? "border-[var(--color-primary)] font-semibold text-[var(--color-primary)]"
                 : "border-transparent font-medium text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)]"
@@ -113,14 +113,15 @@ export function Topbar({
             type="button"
             onClick={onResetDemo}
             disabled={isResetting}
-            aria-label="Reset Demo"
-            title="Reset Demo"
-            className="grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[var(--radius-md)] text-[var(--color-muted-foreground)] transition-colors hover:bg-[var(--color-muted)] hover:text-[var(--color-foreground)] disabled:cursor-not-allowed disabled:opacity-50 lg:min-h-[36px] lg:min-w-[36px]"
+            aria-label="Reset Data Demo"
+            title="Reset Data Demo"
+            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 rounded-[var(--radius-md)] text-[var(--color-muted-foreground)] transition-colors hover:bg-[var(--color-muted)] hover:text-[var(--color-foreground)] disabled:cursor-not-allowed disabled:opacity-50 lg:min-h-[36px] lg:min-w-[36px] xl:px-2.5"
           >
             <RotateCcw
               aria-hidden="true"
               className={`h-[18px] w-[18px] ${isResetting ? "animate-spin" : ""}`}
             />
+            <span className="hidden text-xs font-medium xl:inline">Reset</span>
           </button>
         </div>
       </div>

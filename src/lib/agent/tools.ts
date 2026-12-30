@@ -32,6 +32,7 @@ import type {
   OrderWithDetails,
   PageInspection,
   PaperSize,
+  ParsedCustomerNote,
   PdfInspectionResult,
   PricingRuleRecord,
   QuoteBreakdown,
@@ -47,6 +48,8 @@ import {
   simulateMachineSchedule,
   type SimulateScheduleParams,
 } from "./scheduler";
+
+export type { ParsedCustomerNote };
 
 export { compressPageRanges, formatRupiah, simulateMachineSchedule };
 
@@ -73,16 +76,6 @@ export function isSqlConstraintError(err: unknown, needle: string): boolean {
     }
   }
   return parts.join(" | ").toUpperCase().includes(needle.toUpperCase());
-}
-
-export interface ParsedCustomerNote {
-  bindingType: BindingType;
-  coverColor: CoverColor;
-  isRush: boolean;
-  deadlineMinutesFromNow: number;
-  preferEcoBw: boolean;
-  mentionsMixedPaper: boolean;
-  extractedHints: string[];
 }
 
 export interface InspectedMetrics {
@@ -195,6 +188,30 @@ export function parseCustomerNote(
     hints.push("Catatan kertas campuran / F4");
   }
 
+  const unsupportedPatterns: RegExp[] = [
+    /\b(\d+\s*(?:rangkap|copy|kopi|kali|set)|(?:rangkap|copy|kopi|set)\s*\d+|bolak[\s-]?balik|duplex|dua\s*sisi)\b/gi,
+    /\b(steples|staples|booklet|spiral(?:\s*kawat)?|laminat(?:ing)?)\b/gi,
+    /\b(a3|b5|kuarto|quarto|buram|70\s*gsm|art\s*paper|glossy)\b/gi,
+    /\b(nota|kuitansi|kwitansi|diskon|bon|utang|dp)\b/gi,
+    /\bhal(?:aman)?\s*\d+\s*(?:-|s\.?d\.?|sampai)\s*\d+\s*(?:warna|bw)\b/gi,
+  ];
+  const unsupportedDirectives: string[] = [];
+  const seenUnsupported = new Set<string>();
+  for (const pattern of unsupportedPatterns) {
+    const matches = text.match(pattern) ?? [];
+    for (const rawMatch of matches) {
+      const cleaned = rawMatch.replace(/\s+/g, " ").trim();
+      const key = cleaned.toLowerCase();
+      if (cleaned && !seenUnsupported.has(key)) {
+        seenUnsupported.add(key);
+        unsupportedDirectives.push(cleaned);
+      }
+    }
+  }
+  if (unsupportedDirectives.length > 0) {
+    hints.push(`Instruksi khusus di luar tarif standar: ${unsupportedDirectives.join(", ")}`);
+  }
+
   return {
     bindingType,
     coverColor,
@@ -203,6 +220,7 @@ export function parseCustomerNote(
     preferEcoBw,
     mentionsMixedPaper,
     extractedHints: hints,
+    unsupportedDirectives,
   };
 }
 
@@ -290,6 +308,7 @@ export function detectPrintRisks(
   bindingType: BindingType,
   stockChecks: StockCheckItem[],
   schedule?: ScheduleSimulation,
+  parsedNote?: Pick<ParsedCustomerNote, "unsupportedDirectives">,
 ): RiskItem[] {
   const metrics = inspectPdfDocumentTool(inspection);
   const risks: RiskItem[] = [];
@@ -421,6 +440,17 @@ export function detectPrintRisks(
       code: "REGULAR_DEADLINE_DELAY",
       title: `Estimasi selesai melewati target ambil (+${schedule!.regularSelfDelayMinutes} menit)`,
       detail: `Estimasi selesai reguler (${formatWibTime(schedule!.estimatedFinishRegular)}) melewati target deadline order. Konfirmasi ulang ke pelanggan atau pertimbangkan penyesuaian jadwal.`,
+    });
+  }
+
+  const unsupportedDirectives = parsedNote?.unsupportedDirectives ?? [];
+  if (unsupportedDirectives.length > 0) {
+    risks.push({
+      id: "risk-unsupported-note-directive",
+      severity: "WARNING",
+      code: "UNSUPPORTED_NOTE_DIRECTIVE",
+      title: "Catatan pelanggan memuat instruksi di luar tarif standar",
+      detail: `Terdeteksi permintaan khusus (${unsupportedDirectives.join(", ")}) yang belum masuk kalkulasi tarif otomatis. Konfirmasi manual ke pelanggan sebelum cetak.`,
     });
   }
 

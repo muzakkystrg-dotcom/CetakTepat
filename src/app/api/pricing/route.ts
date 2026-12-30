@@ -20,7 +20,7 @@ const pricingPatchSchema = z.object({
     .number()
     .finite()
     .int()
-    .min(0, "Tarif tidak boleh negatif.")
+    .min(1, "Tarif harus lebih dari Rp0.")
     .max(10_000_000, "Tarif melebihi batas maksimum."),
 });
 

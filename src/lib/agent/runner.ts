@@ -42,7 +42,12 @@ import type {
 } from "../types";
 import { DEFAULT_WORKSPACE_ID } from "../workspace";
 import { normalizePdfInspection } from "../pdf/inspector";
-import { parseNoteWithGemini, stripMarkdown, summarizeAuditWithGemini } from "./gemini";
+import {
+  parseNoteWithGemini,
+  stripMarkdown,
+  summarizeAuditWithGemini,
+  validateGeminiSummaryAmounts,
+} from "./gemini";
 import { simulateMachineSchedule } from "./scheduler";
 import {
   AgentHttpError,
@@ -217,7 +222,19 @@ async function buildConflictPayload(params: {
     now,
     newOrderDeadlineAt: orderRow.deadlineAt,
   });
-  const risks = detectPrintRisks(inspection, bindingType, stockChecks, schedule);
+  const parsedNoteForConflict = parseCustomerNote(orderRow.customerNote ?? "", {
+    bindingType,
+    coverColor,
+    isRush: orderRow.isRush,
+    deadlineMinutesFromNow: 60,
+  });
+  const risks = detectPrintRisks(
+    inspection,
+    bindingType,
+    stockChecks,
+    schedule,
+    parsedNoteForConflict,
+  );
   const state = await getDashboardState(workspaceId);
 
   return {
@@ -307,8 +324,9 @@ export async function runAuditAgent(
 
   // Follow canonical PIPELINE_STEPS[0..5] order 1-to-1.
   const t1 = Date.now();
+  const trimmedNote = (input.customerNote ?? "").trim();
   const parsed = parseCustomerNote(
-    input.customerNote ?? "",
+    trimmedNote,
     {
       bindingType: input.bindingType,
       coverColor: input.coverColor,
@@ -318,25 +336,40 @@ export async function runAuditAgent(
     { allowDeadlineFromNote: !hasExplicitDeadline },
   );
 
-  const geminiResult = await parseNoteWithGemini(input.customerNote ?? "");
+  // B-2: Skip Gemini entirely when customerNote is empty so default path runs purely deterministically.
+  const geminiResult = trimmedNote
+    ? await parseNoteWithGemini(trimmedNote)
+    : { engineUsed: "deterministic" as const, noteHints: undefined, fallbackReason: undefined };
   let engineUsed: "gemini" | "deterministic" = geminiResult.engineUsed;
   let fallbackReason = geminiResult.fallbackReason;
 
-  // Merge Gemini intent only when note hints exist; explicit form inputs stay authoritative for numbers.
-  const effectiveBinding =
-    input.bindingType !== "NONE"
-      ? input.bindingType
-      : (geminiResult.noteHints?.bindingType ?? parsed.bindingType);
-  let effectiveCover =
-    input.coverColor !== "NONE"
-      ? input.coverColor
-      : (geminiResult.noteHints?.coverColor ?? parsed.coverColor);
+  // B-1: Form bindingType and coverColor stay authoritative; note/Gemini extractions are advisory hints only.
+  const effectiveBinding: BindingType = input.bindingType;
+  let effectiveCover: CoverColor = input.coverColor;
   // H-10: ensure cover bindings resolve a concrete cover SKU for stock check and deduction.
   if (
     (effectiveBinding === "SOFT_COVER" || effectiveBinding === "HARD_COVER") &&
     effectiveCover === "NONE"
   ) {
     effectiveCover = "BIRU";
+  }
+  const suggestedBinding =
+    geminiResult.noteHints?.bindingType ??
+    (parsed.bindingType !== input.bindingType ? parsed.bindingType : undefined);
+  if (suggestedBinding && suggestedBinding !== effectiveBinding) {
+    parsed.suggestedBindingType = suggestedBinding;
+    parsed.extractedHints.push(
+      `Saran catatan jilid: ${BINDING_LABELS[suggestedBinding]} (form tetap ${BINDING_LABELS[effectiveBinding]})`,
+    );
+  }
+  const suggestedCover =
+    geminiResult.noteHints?.coverColor ??
+    (parsed.coverColor !== input.coverColor ? parsed.coverColor : undefined);
+  if (suggestedCover && suggestedCover !== effectiveCover) {
+    parsed.suggestedCoverColor = suggestedCover;
+    parsed.extractedHints.push(
+      `Saran catatan cover: ${suggestedCover} (form tetap ${effectiveCover})`,
+    );
   }
   const effectiveRush =
     input.isRush || parsed.isRush || Boolean(geminiResult.noteHints?.isRush);
@@ -460,6 +493,7 @@ export async function runAuditAgent(
     effectiveBinding,
     stockChecks,
     schedule,
+    parsed,
   );
   const criticalCount = risks.filter((r) => r.severity === "CRITICAL").length;
   const warningCount = risks.filter((r) => r.severity === "WARNING").length;
@@ -488,7 +522,8 @@ export async function runAuditAgent(
         ? `Berhenti sebelum cetak (${warningCount} catatan hemat/stok).${ecoHint} Menunggu konfirmasi operator.`
         : `Audit aman (${formatRupiah(quote.standardTotal)}). Menunggu persetujuan operator sebelum menerbitkan tiket mesin.`;
 
-  if (engineUsed === "gemini") {
+  const tHitl = Date.now();
+  if (engineUsed === "gemini" && trimmedNote.length > 0) {
     const summaryRes = await summarizeAuditWithGemini({
       orderCode,
       fileName: safeInspection.fileName,
@@ -497,7 +532,14 @@ export async function runAuditAgent(
       quote,
     });
     if (summaryRes.summary) {
-      hitlSummary = stripMarkdown(summaryRes.summary);
+      const cleaned = stripMarkdown(summaryRes.summary);
+      if (validateGeminiSummaryAmounts(cleaned, quote)) {
+        hitlSummary = cleaned;
+      } else {
+        fallbackReason =
+          "Nominal Rupiah ringkasan Gemini tidak cocok dengan kalkulasi deterministik";
+        engineUsed = "deterministic";
+      }
     } else if (summaryRes.fallbackReason) {
       fallbackReason = fallbackReason ?? summaryRes.fallbackReason;
       engineUsed = "deterministic";
@@ -509,7 +551,7 @@ export async function runAuditAgent(
     "hitl_approval_gate",
     hitlSummary,
     { status: "AWAITING_APPROVAL", engineUsed, fallbackReason: fallbackReason ?? null },
-    0,
+    Date.now() - tHitl,
   );
 
   // H-2: retry atomic batch insert on concurrent order_code collision.
@@ -785,18 +827,22 @@ export async function holdOrder(
     },
   );
 
-  // H-6 / H-9: Derive standard/eco totals from the order's audited quote trace so later pricing edits never drift held orders.
+  // H-6 / H-9 / B-6: Derive totals from audited quote trace and exclude rushFee when held.
   let auditedStandard = orderRow.quoteStandard;
   let auditedEco = orderRow.quoteStandard;
   const quoteTrace = traceRows.find((t) => t.toolName === "calculate_print_quote");
   if (quoteTrace) {
     try {
       const parsedQuote = JSON.parse(quoteTrace.payloadJson) as Partial<QuoteBreakdown>;
+      const rushFee =
+        orderRow.isRush && typeof parsedQuote.rushFee === "number"
+          ? parsedQuote.rushFee
+          : 0;
       if (typeof parsedQuote.standardTotal === "number") {
-        auditedStandard = parsedQuote.standardTotal;
+        auditedStandard = Math.max(0, parsedQuote.standardTotal - rushFee);
       }
       if (typeof parsedQuote.ecoTotal === "number") {
-        auditedEco = parsedQuote.ecoTotal;
+        auditedEco = Math.max(0, parsedQuote.ecoTotal - rushFee);
       }
     } catch {
       // Keep orderRow totals if trace JSON is unavailable.
@@ -811,7 +857,19 @@ export async function holdOrder(
       ? 0
       : Math.max(0, auditedStandard - quoteFinal);
 
-  const messageBody = `Halo ${orderRow.customerName}, pesanan ${orderRow.orderCode} (${orderRow.fileName}, ${orderRow.pageCount} hal.) kami tahan sementara sebelum dicetak untuk konfirmasi: ${holdReason} Mohon balas pesan ini agar bisa segera kami proses. Terima kasih!`;
+  let riskTitles: string[] = [];
+  try {
+    const parsedRisks = JSON.parse(orderRow.riskSummaryJson) as RiskItem[];
+    riskTitles = parsedRisks
+      .filter((r) => r.severity !== "OK")
+      .slice(0, 3)
+      .map((r) => r.title);
+  } catch {
+    riskTitles = [];
+  }
+  const riskLine =
+    riskTitles.length > 0 ? ` Temuan: ${riskTitles.join("; ")}.` : "";
+  const messageBody = `Halo ${orderRow.customerName}, pesanan ${orderRow.orderCode} (${orderRow.fileName}, ${orderRow.pageCount} hal.) kami tahan sementara sebelum dicetak untuk konfirmasi: ${holdReason}${riskLine} Estimasi total: ${formatRupiah(quoteFinal)}. Mohon balas pesan ini agar bisa segera kami proses. Terima kasih!`;
   const createdWaId = `wa-${randomUUID().slice(0, 8)}`;
 
   const statements: AtomicSqlStatement[] = [
@@ -825,8 +883,9 @@ export async function holdOrder(
       params: [workspaceId, currentRev + 1, nowIso],
     },
     {
-      sql: `UPDATE orders SET status = 'HELD', quote_final = ?, savings_amount = ?, hitl_decisions_json = ? WHERE id = ? AND workspace_id = ? AND status = 'AWAITING_APPROVAL'`,
+      sql: `UPDATE orders SET status = 'HELD', quote_standard = ?, quote_final = ?, savings_amount = ?, hitl_decisions_json = ? WHERE id = ? AND workspace_id = ? AND status = 'AWAITING_APPROVAL'`,
       params: [
+        auditedStandard,
         quoteFinal,
         savingsApplied,
         JSON.stringify(storedDecisions),

@@ -35,6 +35,7 @@ interface ToastMessage {
   kind: "success" | "error" | "info";
   text: string;
   retry?: () => void;
+  action?: { label: string; onClick: () => void };
 }
 
 const DEFAULT_FORM: AuditFormState = {
@@ -213,9 +214,17 @@ export function CetakTepatApp() {
   const [previewPage, setPreviewPage] = useState<PageInspection | null>(null);
   const [traceDrawerOpen, setTraceDrawerOpen] = useState(false);
 
+  const activeTabRef = useRef<ActiveTab>(activeTab);
+  activeTabRef.current = activeTab;
+
   const showToast = useCallback(
-    (kind: ToastMessage["kind"], text: string, retry?: () => void) => {
-      setToast({ kind, text, retry });
+    (
+      kind: ToastMessage["kind"],
+      text: string,
+      retry?: () => void,
+      action?: ToastMessage["action"],
+    ) => {
+      setToast({ kind, text, retry, action });
     },
     [],
   );
@@ -330,7 +339,9 @@ export function CetakTepatApp() {
       inspection: PdfInspectionResult,
       formInput: AuditFormState,
       scenarioId?: string,
+      startedAtMs?: number,
     ) => {
+      const auditStartMs = startedAtMs ?? performance.now();
       setIsAuditing(true);
       try {
         const res = await fetch("/api/agent/audit", {
@@ -370,6 +381,7 @@ export function CetakTepatApp() {
           delete next[data.order.id];
           return next;
         });
+        const wallClockMs = Math.max(0, Math.round(performance.now() - auditStartMs));
         setOrderMetas((prev) => ({
           ...prev,
           [data.order.id]: {
@@ -378,10 +390,10 @@ export function CetakTepatApp() {
             schedule: data.schedule,
             engineUsed: data.engineUsed,
             fallbackReason: data.fallbackReason,
+            wallClockMs,
           },
         }));
-        navigate("audit", data.order.id);
-        setDecisions({
+        const nextDecisions: HitlDecisions = {
           convertAccidentalColorToBw: inspection.accidentalColorPages > 0,
           autoScaleNarrowMargin:
             inspection.marginRiskPages.length > 0 && formInput.bindingType !== "NONE",
@@ -393,17 +405,34 @@ export function CetakTepatApp() {
                 : "ACCEPT_AND_PREEMPT"
               : null,
           overrideReason: "",
-        });
-        showToast(
-          "info",
-          `Audit selesai untuk ${data.order.orderCode}. Menunggu keputusan operator di gerbang HITL.`,
-        );
+        };
+        if (activeTabRef.current === "audit") {
+          navigate("audit", data.order.id);
+          setDecisions(nextDecisions);
+          showToast(
+            "info",
+            `Audit selesai untuk ${data.order.orderCode}. Menunggu keputusan operator di Cek Sebelum Cetak (HITL).`,
+          );
+        } else {
+          showToast(
+            "info",
+            `Audit selesai untuk ${data.order.orderCode}.`,
+            undefined,
+            {
+              label: "Lihat hasil",
+              onClick: () => {
+                setDecisions(nextDecisions);
+                navigate("audit", data.order.id);
+              },
+            },
+          );
+        }
       } catch (err) {
         showToast(
           "error",
           humanizeCaughtError("menjalankan pemeriksaan dokumen", err),
           () => {
-            void executeAudit(inspection, formInput, scenarioId);
+            void executeAudit(inspection, formInput, scenarioId, auditStartMs);
           },
         );
       } finally {
@@ -437,8 +466,9 @@ export function CetakTepatApp() {
         }
         const buf = await res.arrayBuffer();
         const bytes = new Uint8Array(buf);
+        const startMs = performance.now();
         const inspection = await inspectBytes(bytes, scenario.fileName, bytes.byteLength);
-        await executeAudit(inspection, nextForm, scenario.id);
+        await executeAudit(inspection, nextForm, scenario.id, startMs);
       } catch (err) {
         showToast(
           "error",
@@ -635,7 +665,6 @@ export function CetakTepatApp() {
           `Order ${data.order.orderCode} disetujui. Tiket kerja PDF siap diunduh & stok terpotong.`,
         );
       }
-      if (data.waNotification) setWaPreview(data.waNotification);
     } catch (err) {
       showToast(
         "error",
@@ -861,10 +890,44 @@ export function CetakTepatApp() {
     [dashboard?.orders, navigate, orderMetas],
   );
 
+  const handleReviseOrder = useCallback(
+    (order: OrderWithDetails) => {
+      setTraceDrawerOpen(false);
+      setActiveScenarioId(null);
+      const keepInspection =
+        activeInspection !== null &&
+        activeInspection.fileName === order.fileName &&
+        activeInspection.pageCount === order.pageCount;
+      if (!keepInspection) {
+        setActiveInspection(null);
+        setActivePdfBytes(null);
+      }
+      setForm({
+        customerName: order.customerName,
+        customerPhone: order.customerPhone,
+        bindingType: order.bindingType,
+        coverColor: order.coverColor,
+        isRush: order.isRush,
+        deadlineMinutesFromNow: 60,
+        customerNote: order.customerNote,
+      });
+      setDecisions(DEFAULT_DECISIONS);
+      navigate("audit", null);
+      showToast(
+        "info",
+        keepInspection
+          ? `Data ${order.orderCode} disalin untuk order revisi baru.`
+          : `Data ${order.orderCode} disalin. Unggah ulang PDF untuk membuat order revisi baru.`,
+      );
+    },
+    [activeInspection, navigate, showToast],
+  );
+
   const handleTabChange = useCallback(
     (tab: ActiveTab) => {
       setTraceDrawerOpen(false);
       navigate(tab, activeOrderId);
+      window.scrollTo({ top: 0, behavior: "instant" });
     },
     [activeOrderId, navigate],
   );
@@ -951,78 +1014,89 @@ export function CetakTepatApp() {
         onResetDemo={() => setConfirmResetOpen(true)}
       />
 
-      {/* Permanently mounted live regions so screen readers announce updates reliably */}
-      <div
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-        className="mx-auto max-w-[1440px] px-3 sm:px-5"
-      >
-        {politeToast && (
-          <div
-            className={`mt-3 flex items-start justify-between gap-3 rounded-[var(--radius-md)] border px-4 py-3 text-xs font-medium ${
-              politeToast.kind === "success"
-                ? "border-[var(--color-success-border)] bg-[var(--color-success-soft)] text-[var(--color-success-ink-strong)]"
-                : "border-[var(--color-info-border)] bg-[var(--color-info-soft)] text-[var(--color-info-ink)]"
-            }`}
-          >
-            <div className="flex items-start gap-2">
-              {politeToast.kind === "success" ? (
-                <CheckCircle2 aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              ) : (
-                <Info aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              )}
-              <span>{politeToast.text}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setToast(null)}
-              aria-label="Tutup notifikasi"
-              className="grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[var(--radius-sm)] p-1 hover:bg-black/5 lg:min-h-[28px] lg:min-w-[28px]"
+      {/* Floating toast live regions (zero layout push) */}
+      <div className="pointer-events-none fixed inset-x-3 top-[60px] z-40 space-y-2 sm:inset-x-auto sm:top-auto sm:right-5 sm:bottom-5 sm:w-full sm:max-w-md">
+        <div role="status" aria-live="polite" aria-atomic="true">
+          {politeToast && (
+            <div
+              className={`pointer-events-auto flex items-start justify-between gap-3 rounded-[var(--radius-md)] border px-4 py-3 text-xs font-medium ${
+                politeToast.kind === "success"
+                  ? "border-[var(--color-success-border)] bg-[var(--color-success-soft)] text-[var(--color-success-ink-strong)]"
+                  : "border-[var(--color-info-border)] bg-[var(--color-info-soft)] text-[var(--color-info-ink)]"
+              }`}
+              style={{ boxShadow: "var(--shadow-drawer)" }}
             >
-              <X aria-hidden="true" className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
-      </div>
-
-      <div
-        role="alert"
-        aria-live="assertive"
-        aria-atomic="true"
-        className="mx-auto max-w-[1440px] px-3 sm:px-5"
-      >
-        {errorToast && (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-destructive-border)] bg-[var(--color-destructive-soft)] px-4 py-3 text-xs font-medium text-[var(--color-destructive-ink-strong)]">
-            <div className="flex items-start gap-2">
-              <AlertTriangle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{errorToast.text}</span>
-            </div>
-            <div className="flex items-center gap-2">
-              {errorToast.retry && (
+              <div className="flex items-start gap-2">
+                {politeToast.kind === "success" ? (
+                  <CheckCircle2 aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <Info aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>{politeToast.text}</span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {politeToast.action && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const actionFn = politeToast.action?.onClick;
+                      setToast(null);
+                      actionFn?.();
+                    }}
+                    className="min-h-[44px] whitespace-nowrap rounded-[var(--radius-sm)] border border-[var(--color-primary)] bg-[var(--color-card)] px-2.5 py-1 text-xs font-semibold text-[var(--color-primary)] hover:bg-[var(--color-primary-soft)] lg:min-h-[28px]"
+                  >
+                    {politeToast.action.label}
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    const retryFn = errorToast.retry;
-                    setToast(null);
-                    retryFn?.();
-                  }}
-                  className="min-h-[44px] rounded-[var(--radius-sm)] border border-[var(--color-destructive-border)] bg-white px-3 py-1 text-xs font-semibold text-[var(--color-destructive-ink)] hover:bg-[var(--color-destructive-surface-subtle)] lg:min-h-[28px]"
+                  onClick={() => setToast(null)}
+                  aria-label="Tutup notifikasi"
+                  className="grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[var(--radius-sm)] p-1 hover:bg-black/5 lg:min-h-[28px] lg:min-w-[28px]"
                 >
-                  Coba lagi
+                  <X aria-hidden="true" className="h-3.5 w-3.5" />
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setToast(null)}
-                aria-label="Tutup pesan galat"
-                className="grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[var(--radius-sm)] p-1 hover:bg-black/5 lg:min-h-[28px] lg:min-w-[28px]"
-              >
-                <X aria-hidden="true" className="h-3.5 w-3.5" />
-              </button>
+              </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
+
+        <div role="alert" aria-live="assertive" aria-atomic="true">
+          {errorToast && (
+            <div
+              className="pointer-events-auto flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-destructive-border)] bg-[var(--color-destructive-soft)] px-4 py-3 text-xs font-medium text-[var(--color-destructive-ink-strong)]"
+              style={{ boxShadow: "var(--shadow-drawer)" }}
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{errorToast.text}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                {errorToast.retry && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const retryFn = errorToast.retry;
+                      setToast(null);
+                      retryFn?.();
+                    }}
+                    className="min-h-[44px] rounded-[var(--radius-sm)] border border-[var(--color-destructive-border)] bg-white px-3 py-1 text-xs font-semibold text-[var(--color-destructive-ink)] hover:bg-[var(--color-destructive-surface-subtle)] lg:min-h-[28px]"
+                  >
+                    Coba lagi
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setToast(null)}
+                  aria-label="Tutup pesan galat"
+                  className="grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-[var(--radius-sm)] p-1 hover:bg-black/5 lg:min-h-[28px] lg:min-w-[28px]"
+                >
+                  <X aria-hidden="true" className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       <main>
@@ -1069,6 +1143,7 @@ export function CetakTepatApp() {
                 onUploadPdf={handleUploadPdf}
                 onRunAudit={handleRunAudit}
                 onNewOrder={handleNewOrder}
+                onReviseOrder={handleReviseOrder}
                 onApprove={handleApprove}
                 onHold={handleHold}
                 onOpenPagePreview={setPreviewPage}

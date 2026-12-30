@@ -698,6 +698,15 @@ export async function generateWorkTicketPdf(
       p.colorType === "BW" ||
       (Boolean(hitl?.convertAccidentalColorToBw) && p.colorType === "ACCIDENTAL_COLOR"),
   );
+  const formatPaperSizeLabel = (size: string) => {
+    if (size === "LETTER") return "Letter";
+    if (size === "OTHER") return "Lainnya";
+    return size;
+  };
+  const formattedPaperSizes = paperSizes.map(formatPaperSizeLabel);
+  const bwNormalPages = activeBwPages
+    .filter((p) => !p.marginRisk)
+    .map((p) => p.pageNumber);
   const bwNarrowPages = activeBwPages
     .filter((p) => p.marginRisk)
     .map((p) => p.pageNumber);
@@ -714,11 +723,20 @@ export async function generateWorkTicketPdf(
   }
   if (order.bindingType !== "NONE") {
     if (bwNarrowPages.length > 0) {
-      bwNotes.push(
-        hitl?.autoScaleNarrowMargin
-          ? `WAJIB Auto-scale 94% (geser kanan) untuk hal. margin sempit: ${compressPageRanges(bwNarrowPages)}.`
-          : `Perhatian margin kiri < 15 mm pada hal. ${compressPageRanges(bwNarrowPages)} (auto-scale NONAKTIF sesuai keputusan operator).`,
-      );
+      if (hitl?.autoScaleNarrowMargin) {
+        if (bwNormalPages.length > 0) {
+          bwNotes.push(
+            `Batch 1 (Skala 100%): hal. ${compressPageRanges(bwNormalPages)}.`,
+          );
+        }
+        bwNotes.push(
+          `Batch 2 (WAJIB Auto-scale 94% geser kanan): hal. ${compressPageRanges(bwNarrowPages)}.`,
+        );
+      } else {
+        bwNotes.push(
+          `Perhatian margin kiri < 15 mm pada hal. ${compressPageRanges(bwNarrowPages)} (auto-scale NONAKTIF sesuai keputusan operator).`,
+        );
+      }
     } else {
       bwNotes.push("Margin kiri seluruh halaman aman (>= 15 mm). Gunakan skala cetak 100%.");
     }
@@ -726,10 +744,11 @@ export async function generateWorkTicketPdf(
     bwNotes.push("Tanpa jilid. Gunakan skala cetak 100%.");
   }
   if (bwHasMixedPapers) {
+    const bwPaperLabel = bwPaperSizes.map(formatPaperSizeLabel).join(" + ");
     bwNotes.push(
       hitl?.splitPaperTrays
-        ? `Pisahkan tray kertas sesuai ukuran (${bwPaperSizes.join(" + ")}) agar lampiran tidak terpotong.`
-        : `Halaman BW memiliki ukuran kertas campuran (${bwPaperSizes.join(" + ")}); verifikasi tray sebelum menekan cetak.`,
+        ? `Pisahkan tray kertas sesuai ukuran (${bwPaperLabel}) agar lampiran tidak terpotong.`
+        : `Halaman BW memiliki ukuran kertas campuran (${bwPaperLabel}); verifikasi tray sebelum menekan cetak.`,
     );
   }
 
@@ -760,6 +779,9 @@ export async function generateWorkTicketPdf(
       p.colorType === "FULL_COLOR" ||
       (!hitl?.convertAccidentalColorToBw && p.colorType === "ACCIDENTAL_COLOR"),
   );
+  const colorNormalPages = activeColorPages
+    .filter((p) => !p.marginRisk)
+    .map((p) => p.pageNumber);
   const colorNarrowPages = activeColorPages
     .filter((p) => p.marginRisk)
     .map((p) => p.pageNumber);
@@ -781,20 +803,30 @@ export async function generateWorkTicketPdf(
     );
   }
   if (order.bindingType !== "NONE" && colorNarrowPages.length > 0) {
-    colorNotes.push(
-      hitl?.autoScaleNarrowMargin
-        ? `WAJIB Auto-scale 94% (geser kanan) untuk hal. warna margin sempit: ${compressPageRanges(colorNarrowPages)}.`
-        : `Perhatian margin kiri < 15 mm pada hal. warna ${compressPageRanges(colorNarrowPages)} (auto-scale NONAKTIF sesuai keputusan operator).`,
-    );
+    if (hitl?.autoScaleNarrowMargin) {
+      if (colorNormalPages.length > 0) {
+        colorNotes.push(
+          `Batch 1 warna (Skala 100%): hal. ${compressPageRanges(colorNormalPages)}.`,
+        );
+      }
+      colorNotes.push(
+        `Batch 2 warna (WAJIB Auto-scale 94% geser kanan): hal. ${compressPageRanges(colorNarrowPages)}.`,
+      );
+    } else {
+      colorNotes.push(
+        `Perhatian margin kiri < 15 mm pada hal. warna ${compressPageRanges(colorNarrowPages)} (auto-scale NONAKTIF sesuai keputusan operator).`,
+      );
+    }
   }
   if (
     colorPaperSizes.length > 1 ||
     (hasMixedPapers && colorPaperSizes.some((s) => s !== "A4"))
   ) {
+    const colorPaperLabel = colorPaperSizes.map(formatPaperSizeLabel).join(" + ");
     colorNotes.push(
       hitl?.splitPaperTrays
-        ? `Pisahkan tray kertas sesuai ukuran (${colorPaperSizes.join(" + ")}) agar halaman warna tidak terpotong.`
-        : `Halaman warna memakai ukuran ${colorPaperSizes.join(" + ")}; verifikasi tray sebelum mencetak.`,
+        ? `Pisahkan tray kertas sesuai ukuran (${colorPaperLabel}) agar halaman warna tidak terpotong.`
+        : `Halaman warna memakai ukuran ${colorPaperLabel}; verifikasi tray sebelum mencetak.`,
     );
   }
   if (colorNotes.length === 0) {
@@ -887,7 +919,9 @@ export async function generateWorkTicketPdf(
   const checks = [
     "Printer BW selesai & margin aman",
     "Printer Warna selesai & cek halaman",
-    "Gabung urutan hal. A4 / F4 rapi",
+    hasMixedPapers
+      ? `Gabung urutan hal. ${formattedPaperSizes.join(" / ")} rapi`
+      : "Urutan halaman & hasil cetak rapi",
     "Jilid & serah terima pelanggan",
   ];
   checks.forEach((label, idx) => {

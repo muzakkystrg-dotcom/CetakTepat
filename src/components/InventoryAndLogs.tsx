@@ -84,10 +84,10 @@ export function InventoryAndLogs({
   const handleSavePrice = async (rule: PricingRuleRecord) => {
     const raw = (priceDrafts[rule.ruleKey] ?? String(rule.unitPrice)).trim();
     const parsed = Number(raw);
-    if (raw === "" || !Number.isFinite(parsed) || parsed < 0) {
+    if (raw === "" || !Number.isFinite(parsed) || parsed <= 0) {
       setPriceErrors((prev) => ({
         ...prev,
-        [rule.ruleKey]: "Masukkan nominal Rupiah 0 atau lebih.",
+        [rule.ruleKey]: "Masukkan nominal Rupiah lebih dari 0.",
       }));
       return;
     }
@@ -177,7 +177,7 @@ export function InventoryAndLogs({
                 </h2>
               </div>
               <span className="text-xs text-[var(--color-muted-foreground)]">
-                Dipotong otomatis setelah persetujuan HITL
+                Dipotong otomatis setelah Cek Sebelum Cetak (HITL)
               </span>
             </div>
 
@@ -193,7 +193,79 @@ export function InventoryAndLogs({
                 </button>
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <>
+                <div className="divide-y divide-[var(--color-border)] sm:hidden">
+                  {inventory.map((item) => {
+                    const status =
+                      item.stockQty <= 0
+                        ? {
+                            label: "Habis",
+                            dotCls: "bg-[var(--color-destructive)]",
+                            badgeCls:
+                              "bg-[var(--color-destructive-soft)] text-[var(--color-destructive-ink)]",
+                          }
+                        : item.stockQty <= item.lowStockThreshold
+                          ? {
+                              label: "Menipis",
+                              dotCls: "bg-[var(--color-accent)]",
+                              badgeCls:
+                                "bg-[var(--color-accent-soft)] text-[var(--color-accent-ink)]",
+                            }
+                          : {
+                              label: "Aman",
+                              dotCls: "bg-[var(--color-success)]",
+                              badgeCls:
+                                "bg-[var(--color-success-soft)] text-[var(--color-success-ink)]",
+                            };
+                    const delta = item.category === "PAPER" ? 50 : 5;
+                    return (
+                      <div key={item.id} className="space-y-3 p-4 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[var(--color-foreground)]">
+                              {item.name}
+                            </div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[var(--color-muted-foreground)]">
+                              <span className="mono text-[11px]">{item.sku}</span>
+                              <span>{item.category === "PAPER" ? "Kertas" : "Cover"}</span>
+                            </div>
+                          </div>
+                          <span
+                            className={`inline-flex shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] px-2 py-0.5 text-xs font-semibold ${status.badgeCls}`}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className={`h-1.5 w-1.5 rounded-full ${status.dotCls}`}
+                            />
+                            {status.label}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="tabular-nums">
+                            <span className="text-sm font-bold text-[var(--color-foreground)]">
+                              {item.stockQty} {item.unit}
+                            </span>
+                            <span className="ml-2 text-[var(--color-muted-foreground)]">
+                              Min {item.lowStockThreshold}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRestock(item)}
+                            disabled={savingSku === item.sku}
+                            aria-label={`Tambah stok ${item.name} sebanyak ${delta} ${item.unit}`}
+                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3.5 py-2 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary-soft)] disabled:opacity-50 tabular-nums"
+                          >
+                            <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+                            {savingSku === item.sku ? "Menyimpan..." : `Restock +${delta}`}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="hidden overflow-x-auto sm:block">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-muted-foreground)]">
@@ -278,7 +350,8 @@ export function InventoryAndLogs({
                     })}
                   </tbody>
                 </table>
-              </div>
+                </div>
+              </>
             )}
           </section>
 
@@ -304,7 +377,94 @@ export function InventoryAndLogs({
                 </button>
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <>
+                <div className="divide-y divide-[var(--color-border)] sm:hidden">
+                  {pricingRules.map((rule) => {
+                    const val = priceDrafts[rule.ruleKey] ?? String(rule.unitPrice);
+                    const err = priceErrors[rule.ruleKey];
+                    const errId = `price-mobile-error-${rule.ruleKey}`;
+                    const dirty = val.trim() !== String(rule.unitPrice);
+                    return (
+                      <div
+                        key={rule.id}
+                        className={`space-y-2.5 p-4 text-xs ${
+                          dirty ? "bg-[var(--color-primary-soft)]/50" : ""
+                        }`}
+                      >
+                        <div>
+                          <label
+                            htmlFor={`price-mobile-${rule.ruleKey}`}
+                            className="block font-semibold text-[var(--color-foreground)]"
+                          >
+                            {rule.label}
+                          </label>
+                          <div className="mono text-[11px] text-[var(--color-muted-foreground)]">
+                            {rule.ruleKey}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            id={`price-mobile-${rule.ruleKey}`}
+                            name={`price_mobile_${rule.ruleKey}`}
+                            type="number"
+                            inputMode="numeric"
+                            min={1}
+                            step={50}
+                            value={val}
+                            aria-label={`Tarif ${rule.label}`}
+                            aria-invalid={Boolean(err)}
+                            aria-describedby={err ? errId : undefined}
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
+                              setPriceDrafts((prev) => ({
+                                ...prev,
+                                [rule.ruleKey]: nextVal,
+                              }));
+                              if (err) {
+                                setPriceErrors((prev) => {
+                                  const next = { ...prev };
+                                  delete next[rule.ruleKey];
+                                  return next;
+                                });
+                              }
+                            }}
+                            className={`min-h-[44px] min-w-0 flex-1 rounded-[var(--radius-md)] border bg-[var(--color-card)] px-3 py-2 text-right text-base font-semibold text-[var(--color-foreground)] tabular-nums ${
+                              err
+                                ? "border-[var(--color-destructive)]"
+                                : dirty
+                                  ? "border-[var(--color-primary)]"
+                                  : "border-[var(--color-input-border)]"
+                            }`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleSavePrice(rule)}
+                            disabled={savingRule === rule.ruleKey || !dirty}
+                            className={`inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-[var(--radius-md)] border px-4 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                              dirty
+                                ? "border-[var(--color-primary)] bg-[var(--color-primary)] text-white hover:bg-[var(--color-primary-hover)]"
+                                : "border-[var(--color-input-border)] bg-[var(--color-card)] text-[var(--color-secondary)]"
+                            }`}
+                          >
+                            <Save aria-hidden="true" className="h-3.5 w-3.5" />
+                            {savingRule === rule.ruleKey ? "..." : "Simpan"}
+                          </button>
+                        </div>
+                        {err && (
+                          <p
+                            id={errId}
+                            role="alert"
+                            className="text-xs font-medium text-[var(--color-destructive-ink)]"
+                          >
+                            {err}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="hidden overflow-x-auto sm:block">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-muted-foreground)]">
@@ -345,7 +505,7 @@ export function InventoryAndLogs({
                               name={`price_${rule.ruleKey}`}
                               type="number"
                               inputMode="numeric"
-                              min={0}
+                              min={1}
                               step={50}
                               value={val}
                               aria-label={`Tarif ${rule.label}`}
@@ -403,7 +563,8 @@ export function InventoryAndLogs({
                     })}
                   </tbody>
                 </table>
-              </div>
+                </div>
+              </>
             )}
           </section>
         </div>
@@ -443,7 +604,87 @@ export function InventoryAndLogs({
                 </button>
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <>
+                <div className="divide-y divide-[var(--color-border)] sm:hidden">
+                  {orders.map((order) => {
+                    const latestWa = order.waNotifications[0];
+                    return (
+                      <div key={order.id} className="space-y-2.5 p-4 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onSelectOrder(order.id)}
+                            className="min-h-[44px] text-left"
+                          >
+                            <div className="mono font-bold text-[var(--color-primary)]">
+                              {order.orderCode}
+                            </div>
+                            <div className="mt-0.5 font-semibold text-[var(--color-foreground)]">
+                              {order.customerName}
+                            </div>
+                            <div className="text-[var(--color-muted-foreground)] tabular-nums">
+                              {formatDateTimeWib(order.createdAt)}
+                            </div>
+                          </button>
+                          <span
+                            className={`inline-flex shrink-0 rounded-[var(--radius-sm)] px-2 py-0.5 text-xs font-semibold ${statusBadgeStyle(order.status)}`}
+                          >
+                            {orderStatusLabel(order.status)}
+                          </span>
+                        </div>
+                        <div className="truncate text-[var(--color-secondary)]">
+                          {order.fileName} · {order.pageCount} hal. · {bindingLabel(order.bindingType)}
+                        </div>
+                        <div className="flex items-center justify-between gap-2 tabular-nums">
+                          <div>
+                            {order.quoteStandard !== order.quoteFinal && (
+                              <span className="mr-1.5 text-[var(--color-muted-foreground)] line-through">
+                                {formatRupiah(order.quoteStandard)}
+                              </span>
+                            )}
+                            <strong className="text-sm font-bold text-[var(--color-foreground)]">
+                              {formatRupiah(order.quoteFinal)}
+                            </strong>
+                          </div>
+                          {order.savingsAmount > 0 && (
+                            <span className="font-semibold text-[var(--color-success)]">
+                              Hemat {formatRupiah(order.savingsAmount)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          {order.status === "APPROVED" ? (
+                            <a
+                              href={`/api/orders/${order.id}/ticket`}
+                              download={`Tiket-${order.orderCode.replace(/^#/, "")}.pdf`}
+                              className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[var(--radius-md)] border border-[var(--color-primary)] bg-[var(--color-card)] px-3 py-2 text-xs font-semibold text-[var(--color-primary)]"
+                            >
+                              <Download aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                              Tiket PDF
+                            </a>
+                          ) : (
+                            <span className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs font-medium text-[var(--color-muted-foreground)]">
+                              <Lock aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                              Terkunci
+                            </span>
+                          )}
+                          {latestWa && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenWa(latestWa)}
+                              className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-xs font-semibold text-[var(--color-secondary)]"
+                            >
+                              <MessageSquare aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                              Lihat WA
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="hidden overflow-x-auto sm:block">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-muted-foreground)]">
@@ -567,7 +808,8 @@ export function InventoryAndLogs({
                     })}
                   </tbody>
                 </table>
-              </div>
+                </div>
+              </>
             )}
           </section>
 

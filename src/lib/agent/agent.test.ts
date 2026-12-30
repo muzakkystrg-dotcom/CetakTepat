@@ -1704,3 +1704,143 @@ test("Delta audit ccba393: H-1, H-2, H-3, M-1 regression tests", async () => {
   );
   assert.ok(committedLate.order.machineJobs.some((j) => j.isDelayed === true));
 });
+
+test("B-1..B-6 regressions: authoritative NONE binding, Gemini amount whitelist, unsupported directives, pricing > 0, hold without rushFee", async () => {
+  const { runAuditAgent, holdOrder } = await import("./runner");
+  const { validateGeminiSummaryAmounts } = await import("./gemini");
+  const { PATCH: patchPricing } = await import("@/app/api/pricing/route");
+  const { NextRequest } = await import("next/server");
+  const ws = `ws-b16-${Date.now()}`;
+
+  // B-2: validateGeminiSummaryAmounts rejects hallucinated Rupiah numbers
+  const sampleQuote = calculatePrintQuote(
+    makeInspection([
+      makePage({ pageNumber: 1, colorType: "BW" }),
+      makePage({ pageNumber: 2, colorType: "ACCIDENTAL_COLOR", colorRatio: 0.01 }),
+    ]),
+    PRICING_RULES,
+    "LAKBAN",
+    false,
+    true,
+  );
+  assert.equal(
+    validateGeminiSummaryAmounts(
+      `Estimasi standar Rp${sampleQuote.standardTotal.toLocaleString("id-ID")} atau hemat Rp${sampleQuote.ecoTotal.toLocaleString("id-ID")} (hemat Rp${sampleQuote.savingsAmount.toLocaleString("id-ID")}).`,
+      sampleQuote,
+    ),
+    true,
+  );
+  assert.equal(
+    validateGeminiSummaryAmounts(
+      "Estimasi total Rp34.400 setelah penyesuaian.",
+      sampleQuote,
+    ),
+    false,
+  );
+
+  // B-3: parseCustomerNote + detectPrintRisks detect non-MVP directives and prevent ALL_CLEAR
+  const p06 = parseCustomerNote(
+    "50 rangkap bolak-balik, steples pinggir, butuh nota",
+    { bindingType: "NONE", coverColor: "NONE", isRush: false, deadlineMinutesFromNow: 60 },
+  );
+  assert.ok((p06.unsupportedDirectives?.length ?? 0) >= 3);
+  const p06Risks = detectPrintRisks(
+    makeInspection([makePage({ pageNumber: 1, colorType: "BW" })]),
+    "NONE",
+    [],
+    undefined,
+    p06,
+  );
+  assert.ok(p06Risks.some((r) => r.code === "UNSUPPORTED_NOTE_DIRECTIVE" && r.severity === "WARNING"));
+  assert.ok(!p06Risks.some((r) => r.code === "ALL_CLEAR"));
+
+  const p07 = parseCustomerNote(
+    "rangkap 3, hal 5-10 warna, spiral kawat",
+    { bindingType: "NONE", coverColor: "NONE", isRush: false, deadlineMinutesFromNow: 60 },
+  );
+  assert.ok((p07.unsupportedDirectives?.length ?? 0) >= 3);
+  const p07Risks = detectPrintRisks(
+    makeInspection([makePage({ pageNumber: 1, colorType: "BW" })]),
+    "NONE",
+    [],
+    undefined,
+    p07,
+  );
+  assert.ok(p07Risks.some((r) => r.code === "UNSUPPORTED_NOTE_DIRECTIVE" && r.severity === "WARNING"));
+
+  // B-1: form bindingType NONE & coverColor NONE remain authoritative even with note mentioning spiral kawat / soft cover biru
+  const auditedNone = await runAuditAgent(
+    {
+      inspection: makeInspection([
+        makePage({ pageNumber: 1, colorType: "BW" }),
+        makePage({ pageNumber: 2, colorType: "BW" }),
+      ]),
+      customerName: "Raka Uji",
+      customerPhone: "0812-0000-0777",
+      bindingType: "NONE",
+      coverColor: "NONE",
+      isRush: false,
+      customerNote: "spiral kawat, soft cover biru",
+      deadlineMinutesFromNow: 90,
+    },
+    ws,
+  );
+  assert.equal(auditedNone.order.bindingType, "NONE");
+  assert.equal(auditedNone.order.coverColor, "NONE");
+  assert.equal(auditedNone.order.quoteStandard, 600); // 2 * BW_A4 (300), no binding fee
+  assert.ok(
+    auditedNone.risks.some((r) => r.code === "UNSUPPORTED_NOTE_DIRECTIVE"),
+  );
+  assert.ok(
+    !auditedNone.risks.some((r) => r.code === "ALL_CLEAR"),
+  );
+
+  // B-4: PATCH /api/pricing rejects unitPrice <= 0 with HTTP 400
+  const zeroRes = await patchPricing(
+    new NextRequest("http://localhost:3000/api/pricing", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ruleKey: "BW_A4", unitPrice: 0 }),
+    }),
+  );
+  assert.equal(zeroRes.status, 400);
+  const negRes = await patchPricing(
+    new NextRequest("http://localhost:3000/api/pricing", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ruleKey: "BW_A4", unitPrice: -100 }),
+    }),
+  );
+  assert.equal(negRes.status, 400);
+
+  // B-6: holdOrder on rush order excludes rushFee from quoteStandard & quoteFinal and enriches WA body
+  const rushAudited = await runAuditAgent(
+    {
+      inspection: makeInspection([
+        makePage({ pageNumber: 1, colorType: "BW" }),
+        makePage({ pageNumber: 2, colorType: "BW", leftMarginMm: 9, marginRisk: true }),
+      ]),
+      customerName: "Dina Kilat",
+      customerPhone: "0812-0000-0888",
+      bindingType: "LAKBAN",
+      coverColor: "NONE",
+      isRush: true,
+      deadlineMinutesFromNow: 30,
+    },
+    ws,
+  );
+  const expectedWithoutRush = rushAudited.order.quoteStandard - DEFAULT_PRICING.RUSH_FEE;
+  const heldRush = await holdOrder(
+    rushAudited.order.id,
+    "Konfirmasi jadwal cetak",
+    { rushDecision: "HOLD_AND_WA" },
+    ws,
+    { expectedQueueVersion: rushAudited.queueVersion },
+  );
+  assert.equal(heldRush.order.status, "HELD");
+  assert.equal(heldRush.order.quoteStandard, expectedWithoutRush);
+  assert.equal(heldRush.order.quoteFinal, expectedWithoutRush);
+  assert.equal(heldRush.order.savingsAmount, 0);
+  assert.ok(heldRush.waNotification.messageBody.includes("Estimasi total:"));
+  assert.ok(heldRush.waNotification.messageBody.includes("Temuan:"));
+});

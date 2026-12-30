@@ -265,3 +265,16 @@ export interface DemoScenarioMeta {
   deadlineMinutesFromNow: number;
   customerNote: string;
 }
+
+export interface ParsedCustomerNote {
+  bindingType: BindingType;
+  coverColor: CoverColor;
+  isRush: boolean;
+  deadlineMinutesFromNow: number;
+  preferEcoBw: boolean;
+  mentionsMixedPaper: boolean;
+  extractedHints: string[];
+  unsupportedDirectives?: string[];
+  suggestedBindingType?: BindingType;
+  suggestedCoverColor?: CoverColor;
+}

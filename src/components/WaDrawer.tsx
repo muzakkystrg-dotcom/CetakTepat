@@ -1,9 +1,18 @@
 "use client";
 
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { formatDateTimeWib, formatTimeWib, webhookStatusLabel } from "@/lib/format";
 import type { WaNotificationRecord } from "@/lib/types";
-import { CheckCircle2, MessageSquare, Phone, User, X } from "lucide-react";
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  MessageSquare,
+  Phone,
+  User,
+  X,
+} from "lucide-react";
 import { useDialogFocus } from "./useDialogFocus";
 
 interface WaDrawerProps {
@@ -11,15 +20,51 @@ interface WaDrawerProps {
   onClose: () => void;
 }
 
+function normalizeWaMePhone(phone: string): string {
+  const digits = phone.replace(/[^\d]/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("0")) return `62${digits.slice(1)}`;
+  if (digits.startsWith("8")) return `62${digits}`;
+  return digits;
+}
+
 export function WaDrawer({ notification, onClose }: WaDrawerProps) {
   const drawerRef = useRef<HTMLDivElement>(null);
+  const [copied, setCopied] = useState(false);
   useDialogFocus(notification !== null, drawerRef, onClose);
+
+  useEffect(() => {
+    setCopied(false);
+  }, [notification?.id]);
 
   if (!notification) return null;
 
+  const waDigits = normalizeWaMePhone(notification.recipientPhone);
+  const waMeHref = waDigits
+    ? `https://wa.me/${waDigits}?text=${encodeURIComponent(notification.messageBody)}`
+    : null;
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(notification.messageBody);
+    } catch {
+      const textarea = document.createElement("textarea");
+      textarea.value = notification.messageBody;
+      textarea.setAttribute("readonly", "true");
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand("copy");
+      document.body.removeChild(textarea);
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2000);
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end"
+      className="fixed inset-0 z-50 flex h-dvh justify-end"
       style={{ backgroundColor: "var(--color-overlay-backdrop)" }}
       role="dialog"
       aria-modal="true"
@@ -138,10 +183,43 @@ export function WaDrawer({ notification, onClose }: WaDrawerProps) {
             </div>
           </div>
 
-          <div className="mt-4 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] p-4">
-            <div className="text-xs font-semibold text-[var(--color-foreground)]">
-              Detail log tersimpan
-            </div>
+          <div className="mx-auto mt-3 flex max-w-[330px] flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                void handleCopy();
+              }}
+              className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-xs font-semibold text-[var(--color-foreground)] transition-colors hover:bg-[var(--color-background)] lg:min-h-[36px]"
+            >
+              {copied ? (
+                <>
+                  <Check aria-hidden="true" className="h-3.5 w-3.5 text-[var(--color-success)]" />
+                  Tersalin
+                </>
+              ) : (
+                <>
+                  <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+                  Salin pesan
+                </>
+              )}
+            </button>
+            {waMeHref && (
+              <a
+                href={waMeHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--color-primary)] px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--color-primary-hover)] lg:min-h-[36px]"
+              >
+                <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
+                Kirim via wa.me
+              </a>
+            )}
+          </div>
+
+          <details className="mt-4 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] p-4">
+            <summary className="flex min-h-[44px] cursor-pointer items-center text-xs font-semibold text-[var(--color-foreground)] lg:min-h-[32px]">
+              Detail teknis (JSON)
+            </summary>
             <pre className="mt-2 overflow-x-auto rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-background)] p-3 mono text-[11px] text-[var(--color-secondary)]">
               {JSON.stringify(
                 {
@@ -155,7 +233,7 @@ export function WaDrawer({ notification, onClose }: WaDrawerProps) {
                 2,
               )}
             </pre>
-          </div>
+          </details>
         </div>
       </div>
     </div>

@@ -6,7 +6,6 @@ import {
   DEMO_SCENARIOS,
   MARGIN_THRESHOLD_MM,
   MAX_UPLOAD_BYTES,
-  PIPELINE_STEPS,
 } from "@/lib/constants";
 import {
   bindingLabel,
@@ -28,6 +27,7 @@ import type {
   MachineJobRecord,
   OrderWithDetails,
   PageInspection,
+  ParsedCustomerNote,
   PdfInspectionResult,
   PricingRuleRecord,
   QuoteBreakdown,
@@ -79,6 +79,7 @@ export interface AuditRuntimeMeta {
   previousFinishAt?: string;
   engineUsed?: "gemini" | "deterministic";
   fallbackReason?: string;
+  wallClockMs?: number;
 }
 
 export function extractScheduleFromOrder(
@@ -128,6 +129,7 @@ interface AuditWorkspaceProps {
   onUploadPdf: (file: File) => void;
   onRunAudit: () => void;
   onNewOrder: () => void;
+  onReviseOrder: (order: OrderWithDetails) => void;
   onApprove: () => void;
   onHold: () => void;
   onOpenPagePreview: (page: PageInspection) => void;
@@ -137,8 +139,6 @@ interface AuditWorkspaceProps {
 }
 
 type MobileAuditTab = "dokumen" | "bukti" | "keputusan";
-
-const CANONICAL_TOOL_SET = new Set<string>(PIPELINE_STEPS.map((s) => s.toolName));
 
 const SAMPLE_CHIP_LABELS = ["Skripsi 36 hal.", "Laporan A4/F4", "Order Kilat"] as const;
 
@@ -307,6 +307,7 @@ export function AuditWorkspace({
   onUploadPdf,
   onRunAudit,
   onNewOrder,
+  onReviseOrder,
   onApprove,
   onHold,
   onOpenPagePreview,
@@ -317,6 +318,7 @@ export function AuditWorkspace({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [pageFilter, setPageFilter] = useState<"flagged" | "all">("flagged");
+  const [showAllFlagged, setShowAllFlagged] = useState(false);
   const [showAllLimit, setShowAllLimit] = useState(12);
   const [dragError, setDragError] = useState<string | null>(null);
   const [deadlineDraft, setDeadlineDraft] = useState(String(form.deadlineMinutesFromNow));
@@ -335,6 +337,7 @@ export function AuditWorkspace({
     if (activeOrder?.id) {
       setMobileTab("keputusan");
       setPageFilter("flagged");
+      setShowAllFlagged(false);
       setShowAllLimit(12);
     }
   }, [activeOrder?.id]);
@@ -638,57 +641,33 @@ export function AuditWorkspace({
 
   const previewPages = useMemo(() => {
     if (!displayInspection) return [];
-    const pages = displayInspection.pages;
     if (pageFilter === "all") {
-      return pages.slice(0, showAllLimit);
+      return displayInspection.pages.slice(0, showAllLimit);
     }
-
-    const picked: PageInspection[] = [];
-    const seen = new Set<number>();
-    const pushUnique = (p: PageInspection | undefined) => {
-      if (!p || seen.has(p.pageNumber) || picked.length >= 6) return;
-      seen.add(p.pageNumber);
-      picked.push(p);
-    };
-
-    const marginPages = pages.filter((p) => p.marginRisk && bindingEnabled);
-    const f4Pages = pages.filter((p) => p.paperSize === "F4");
-    const fullColorPages = pages.filter((p) => p.colorType === "FULL_COLOR");
-    const accidentalPages = pages.filter((p) => p.colorType === "ACCIDENTAL_COLOR");
-    const bwSafePages = pages.filter((p) => !isPageFlagged(p, bindingEnabled));
-
-    pushUnique(marginPages[0]);
-    pushUnique(f4Pages[0]);
-    pushUnique(fullColorPages[0]);
-    pushUnique(accidentalPages[0]);
-    pushUnique(marginPages[1]);
-    pushUnique(f4Pages[1]);
-    pushUnique(fullColorPages[1]);
-    pushUnique(accidentalPages[1]);
-    pushUnique(bwSafePages[0]);
-    for (const p of pages) {
-      if (picked.length >= 6) break;
-      pushUnique(p);
-    }
-    return picked.sort((a, b) => a.pageNumber - b.pageNumber);
-  }, [displayInspection, pageFilter, showAllLimit, bindingEnabled]);
+    return showAllFlagged ? flaggedPagesList : flaggedPagesList.slice(0, 6);
+  }, [displayInspection, pageFilter, showAllLimit, showAllFlagged, flaggedPagesList]);
 
   const traces = useMemo(() => activeOrder?.traces ?? [], [activeOrder?.traces]);
 
-  const completedPipelineSteps = useMemo(() => {
-    const uniqueTools = new Set<string>();
-    for (const trace of traces) {
-      if (CANONICAL_TOOL_SET.has(trace.toolName)) {
-        uniqueTools.add(trace.toolName);
-      }
+  const parsedNoteHints = useMemo(() => {
+    const row = traces.find((t) => t.toolName === "parse_customer_note");
+    if (!row) return null;
+    try {
+      const payload = JSON.parse(row.payloadJson) as { parsed?: ParsedCustomerNote };
+      return payload.parsed ?? null;
+    } catch {
+      return null;
     }
-    return uniqueTools.size;
   }, [traces]);
 
   const totalTraceMs = useMemo(
     () => traces.reduce((acc, t) => acc + (Number.isFinite(t.durationMs) ? t.durationMs : 0), 0),
     [traces],
   );
+  const displayTotalMs =
+    activeMeta?.wallClockMs && activeMeta.wallClockMs > totalTraceMs
+      ? activeMeta.wallClockMs
+      : totalTraceMs;
 
   const traceEngineLabel =
     activeMeta?.engineUsed === "gemini"
@@ -977,10 +956,10 @@ export function AuditWorkspace({
             >
               <Terminal aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--color-primary)]" />
               <span className="sm:hidden">
-                Jejak {completedPipelineSteps}/7
+                Jejak ({traces.length})
               </span>
               <span className="hidden sm:inline">
-                Jejak Agen: {completedPipelineSteps}/7 langkah · {totalTraceMs} ms
+                Jejak Agen: {traces.length} langkah · {formatDurationMs(displayTotalMs)}
               </span>
             </button>
           )}
@@ -1035,7 +1014,8 @@ export function AuditWorkspace({
                     onClick={() => fileInputRef.current?.click()}
                     className="inline-flex min-h-[44px] items-center font-semibold text-[var(--color-primary)] underline underline-offset-2 transition-colors hover:text-[var(--color-primary-hover)] disabled:opacity-50 lg:min-h-[28px]"
                   >
-                    pilih file dari komputer
+                    <span className="sm:hidden">pilih file</span>
+                    <span className="hidden sm:inline">pilih file dari komputer</span>
                   </button>{" "}
                   (maks. 25 MB, hingga 150 halaman).
                 </p>
@@ -1466,7 +1446,8 @@ export function AuditWorkspace({
                 {bindingLabel(effectiveBinding)}
                 {coverSuffix}
               </h1>
-              {effectiveIsRush && (
+              {effectiveIsRush &&
+                effectiveDecisions.rushDecision !== "REJECT_RUSH_TO_REGULAR" && (
                 <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-destructive-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--color-destructive-ink)]">
                   <Clock aria-hidden="true" className="h-3 w-3" />
                   Kilat
@@ -1638,21 +1619,54 @@ export function AuditWorkspace({
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                {previewPages.map((page) => renderThumbnailCard(page, false))}
-              </div>
+              {pageFilter === "flagged" && flaggedCount === 0 ? (
+                <div className="space-y-2.5 rounded-[var(--radius-md)] border border-dashed border-[var(--color-border)] bg-[var(--color-background)] p-6 text-center text-xs text-[var(--color-muted-foreground)]">
+                  <p className="font-medium text-[var(--color-foreground)]">
+                    Semua halaman aman tanpa temuan masalah
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setPageFilter("all")}
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3.5 py-1.5 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary-soft)] lg:min-h-[34px]"
+                  >
+                    Lihat semua halaman
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  {previewPages.map((page) => renderThumbnailCard(page, false))}
+                </div>
+              )}
+
+              {pageFilter === "flagged" && flaggedCount > previewPages.length && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-muted-foreground)] tabular-nums">
+                  <span>
+                    Menampilkan {previewPages.length} dari {flaggedCount} halaman
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllFlagged(true)}
+                    className="min-h-[44px] rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-3.5 py-1.5 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary-soft)] lg:min-h-[34px]"
+                  >
+                    Tampilkan semua
+                  </button>
+                </div>
+              )}
 
               {pageFilter === "all" &&
                 displayInspection &&
                 displayInspection.pages.length > showAllLimit && (
-                  <div className="text-center">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-muted-foreground)] tabular-nums">
+                    <span>
+                      Menampilkan {previewPages.length} dari{" "}
+                      {displayInspection.pages.length} halaman
+                    </span>
                     <button
                       type="button"
-                      onClick={() => setShowAllLimit((n) => n + 12)}
-                      className="min-h-[44px] rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-3.5 py-1.5 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary-soft)] sm:min-h-[34px]"
+                      onClick={() => setShowAllLimit(displayInspection.pages.length)}
+                      className="min-h-[44px] rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-3.5 py-1.5 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary-soft)] lg:min-h-[34px]"
                     >
-                      Tampilkan 12 halaman lagi (
-                      {displayInspection.pages.length - showAllLimit} tersisa)
+                      Tampilkan semua
                     </button>
                   </div>
                 )}
@@ -1738,6 +1752,31 @@ export function AuditWorkspace({
                 </div>
 
                 <div className="space-y-4 p-4">
+                  {/* Catatan Pelanggan (Baca-saja) */}
+                  {activeOrder.customerNote.trim().length > 0 && (
+                    <div className="rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2.5 text-xs">
+                      <div className="font-semibold text-[var(--color-secondary)]">
+                        Catatan pelanggan
+                      </div>
+                      <p className="mt-1 whitespace-pre-wrap leading-relaxed text-[var(--color-foreground)]">
+                        {activeOrder.customerNote}
+                      </p>
+                      {(parsedNoteHints?.suggestedBindingType &&
+                        parsedNoteHints.suggestedBindingType !== activeOrder.bindingType) ||
+                      (parsedNoteHints?.suggestedCoverColor &&
+                        parsedNoteHints.suggestedCoverColor !== activeOrder.coverColor) ? (
+                        <p className="mt-1.5 text-[11px] font-medium text-[var(--color-accent-ink)]">
+                          Pilihan form tetap dipakai tanpa mengubah tarif/stok otomatis: jilid{" "}
+                          {bindingLabel(activeOrder.bindingType)}
+                          {activeOrder.coverColor !== "NONE"
+                            ? `, cover ${coverColorLabel(activeOrder.coverColor)}`
+                            : ""}
+                          .
+                        </p>
+                      ) : null}
+                    </div>
+                  )}
+
                   {/* Daftar Risiko */}
                   {displayRisks.length > 0 && (
                     <div className="space-y-2">
@@ -1831,10 +1870,17 @@ export function AuditWorkspace({
                               untuk halaman berisiko terpotong jilid
                             </span>
                           </span>
-                          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[var(--color-muted-foreground)]">
-                            <Ruler aria-hidden="true" className="h-3 w-3" />
-                            Aman jilid
-                          </span>
+                          {effectiveDecisions.autoScaleNarrowMargin ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[var(--color-muted-foreground)]">
+                              <Ruler aria-hidden="true" className="h-3 w-3" />
+                              Aman jilid
+                            </span>
+                          ) : (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-destructive-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--color-destructive-ink)]">
+                              <AlertTriangle aria-hidden="true" className="h-3 w-3" />
+                              Risiko terpotong
+                            </span>
+                          )}
                         </label>
                       )}
 
@@ -1996,7 +2042,7 @@ export function AuditWorkspace({
                   {/* Alasan Override Operator */}
                   <label htmlFor="hitl-override-reason" className="block">
                     <span className="text-xs font-semibold text-[var(--color-secondary)]">
-                      Alasan override / catatan operator (opsional)
+                      Catatan operator (opsional)
                     </span>
                     <input
                       id="hitl-override-reason"
@@ -2092,6 +2138,28 @@ export function AuditWorkspace({
                           Total ({activeOrder.pageCount} hal. ·{" "}
                           {bindingLabel(activeOrder.bindingType)})
                         </div>
+                        {liveQuote && (
+                          <div className="mt-0.5 text-[11px] text-[var(--color-muted-foreground)] tabular-nums">
+                            Cetak{" "}
+                            {formatRupiah(
+                              Math.max(
+                                0,
+                                liveQuote.standardTotal -
+                                  liveQuote.bindingFee -
+                                  liveQuote.rushFee,
+                              ),
+                            )}
+                            {liveQuote.bindingFee > 0
+                              ? ` + Jilid ${formatRupiah(liveQuote.bindingFee)}`
+                              : ""}
+                            {liveQuote.rushFee > 0
+                              ? ` + Kilat ${formatRupiah(liveQuote.rushFee)}`
+                              : ""}
+                            {displaySavings > 0
+                              ? ` - Hemat ${formatRupiah(displaySavings)}`
+                              : ""}
+                          </div>
+                        )}
                         {displaySavings > 0 && (
                           <div className="mt-1 flex items-center gap-2 tabular-nums">
                             <span className="text-xs text-[var(--color-muted-foreground)] line-through">
@@ -2189,16 +2257,25 @@ export function AuditWorkspace({
                         Order ditahan untuk konfirmasi mahasiswa.{" "}
                         <strong>Tidak ada stok atau antrean mesin yang diubah.</strong>
                       </div>
-                      {latestWa && (
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => onOpenWa(latestWa)}
-                          className="inline-flex min-h-[44px] w-fit items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-accent)] bg-[var(--color-card)] px-3.5 py-1.5 text-xs font-semibold text-[var(--color-accent-ink)] transition-colors hover:bg-[var(--color-background)] sm:min-h-[34px]"
+                          onClick={() => onReviseOrder(activeOrder)}
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--color-primary)] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--color-primary-hover)] lg:min-h-[34px]"
                         >
-                          <MessageSquare aria-hidden="true" className="h-3.5 w-3.5" />
-                          Lihat pesan WA konfirmasi
+                          Buat Revisi / Order Baru
                         </button>
-                      )}
+                        {latestWa && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenWa(latestWa)}
+                            className="inline-flex min-h-[44px] w-fit items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-accent)] bg-[var(--color-card)] px-3.5 py-1.5 text-xs font-semibold text-[var(--color-accent-ink)] transition-colors hover:bg-[var(--color-background)] lg:min-h-[34px]"
+                          >
+                            <MessageSquare aria-hidden="true" className="h-3.5 w-3.5" />
+                            Lihat pesan WA konfirmasi
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -2257,6 +2334,7 @@ export function AuditWorkspace({
         order={activeOrder}
         engineLabel={traceEngineLabel}
         isAuditing={isAuditing}
+        wallClockMs={activeMeta?.wallClockMs}
       />
     </div>
   );

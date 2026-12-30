@@ -80,7 +80,9 @@ export function QueueBoard({
     return map;
   }, [activeJobs]);
 
-  const delayedCount = activeJobs.filter((j) => j.isDelayed).length;
+  const delayedOrderCount = new Set(
+    activeJobs.filter((j) => j.isDelayed).map((j) => j.orderId),
+  ).size;
 
   const timelineWindow = useMemo(() => {
     const baseMs = new Date(serverTime).getTime();
@@ -132,10 +134,10 @@ export function QueueBoard({
             </span>
           ))}
 
-          {delayedCount > 0 ? (
+          {delayedOrderCount > 0 ? (
             <span className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--color-destructive-soft)] px-2.5 py-1 font-semibold text-[var(--color-destructive-ink)] tabular-nums">
               <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5" />
-              {delayedCount} job terlambat
+              {delayedOrderCount} order terlambat
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--color-success-soft)] px-2.5 py-1 font-semibold text-[var(--color-success-ink)]">
@@ -158,7 +160,7 @@ export function QueueBoard({
           <button
             type="button"
             onClick={() => onSelectOrder(awaitingOrders[0].id)}
-            className="min-h-[44px] rounded-[var(--radius-md)] border border-[var(--color-accent)] bg-[var(--color-card)] px-3 py-1.5 font-semibold text-[var(--color-accent-ink)] transition-colors hover:bg-[var(--color-background)] sm:min-h-[32px]"
+            className="min-h-[44px] rounded-[var(--radius-md)] border border-[var(--color-accent)] bg-[var(--color-card)] px-3 py-1.5 font-semibold text-[var(--color-accent-ink)] transition-colors hover:bg-[var(--color-background)] lg:min-h-[32px]"
           >
             Buka di Meja Audit
           </button>
@@ -261,7 +263,7 @@ export function QueueBoard({
                           width: `${widthPct}%`,
                           backgroundColor: bg,
                         }}
-                        className="absolute top-1.5 flex h-8 items-center justify-center gap-1.5 overflow-hidden rounded-[var(--radius-sm)] border-r border-white/60 px-1.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90"
+                        className="absolute top-0 flex h-11 items-center justify-center gap-1.5 overflow-hidden rounded-[var(--radius-sm)] border-r border-white/60 px-1.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90 lg:top-1.5 lg:h-8"
                       >
                         {showCode && (
                           <span className="mono truncate">

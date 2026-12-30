@@ -558,8 +558,8 @@ test("M-2 & L-2: work ticket hides KILAT when rejected, mirrors color margin/tra
   // Header badge must be REGULER, not KILAT, when rush was rejected
   assert.ok(text.includes("REGULER"));
   assert.ok(!/\bKILAT\b/.test(text));
-  // Color printer card must carry auto-scale 94% and tray separation notes
-  assert.ok(text.includes("hal. warna margin sempit: 2"));
+  // Color printer card must carry auto-scale 94% split batch and tray separation notes
+  assert.ok(text.includes("Batch 2 warna (WAJIB Auto-scale 94% geser kanan): hal. 2."));
   assert.ok(text.includes("Pisahkan tray kertas sesuai ukuran (A4 + F4) agar halaman warna tidak terpotong."));
 });
 
@@ -618,8 +618,8 @@ test("M-5: BW card omits narrow-margin and F4 tray warnings when only color page
   assert.ok(bwSection.includes("Margin kiri seluruh halaman aman"));
   assert.ok(!bwSection.includes("Auto-scale 94%"));
   assert.ok(!bwSection.includes("Pisahkan tray kertas"));
-  assert.ok(colorSection.includes("Auto-scale 94%"));
-  assert.ok(colorSection.includes("hal. warna margin sempit: 3"));
+  assert.ok(colorSection.includes("Batch 1 warna (Skala 100%): hal. 4."));
+  assert.ok(colorSection.includes("Batch 2 warna (WAJIB Auto-scale 94% geser kanan): hal. 3."));
   assert.ok(colorSection.includes("Pisahkan tray kertas sesuai ukuran (F4 + A4)"));
 });
 
@@ -849,4 +849,67 @@ test("Delta audit ccba393: H-3 schema/normalize, M-3 descender/ttb margin, M-4 w
   assert.ok(m5Text.includes("Tanpa jilid. Gunakan skala cetak 100%."));
   assert.ok(!m5Text.includes("auto-scale NONAKTIF"));
   assert.ok(!m5Text.includes("margin kiri < 15 mm"));
+});
+
+test("B-7: work ticket splits BW into Batch 1 (100%) and Batch 2 (94%), hides A4/F4 when uniform, and names Letter when mixed", async () => {
+  const splitOrder: OrderWithDetails = {
+    id: "ord-b7-split",
+    orderCode: "#CT-151",
+    customerName: "Nisa",
+    customerPhone: "0812-0000-0151",
+    fileName: "skripsi-split.pdf",
+    pageCount: 5,
+    bindingType: "SOFT_COVER",
+    coverColor: "BIRU",
+    isRush: false,
+    deadlineAt: "2026-12-28T08:00:00.000Z",
+    customerNote: "",
+    status: "APPROVED",
+    quoteStandard: 13500,
+    quoteFinal: 13500,
+    savingsAmount: 0,
+    riskSummaryJson: "[]",
+    hitlDecisionsJson: "{}",
+    auditQueueVersion: null,
+    createdAt: "2026-12-28T04:00:00.000Z",
+    pages: [
+      { id: 1, orderId: "ord-b7-split", pageNumber: 1, paperSize: "A4", widthMm: 210, heightMm: 297, colorType: "BW", colorRatio: 0, leftMarginMm: 22, marginRisk: false },
+      { id: 2, orderId: "ord-b7-split", pageNumber: 2, paperSize: "A4", widthMm: 210, heightMm: 297, colorType: "BW", colorRatio: 0, leftMarginMm: 22, marginRisk: false },
+      { id: 3, orderId: "ord-b7-split", pageNumber: 3, paperSize: "A4", widthMm: 210, heightMm: 297, colorType: "BW", colorRatio: 0, leftMarginMm: 9.5, marginRisk: true },
+      { id: 4, orderId: "ord-b7-split", pageNumber: 4, paperSize: "A4", widthMm: 210, heightMm: 297, colorType: "BW", colorRatio: 0, leftMarginMm: 10.2, marginRisk: true },
+      { id: 5, orderId: "ord-b7-split", pageNumber: 5, paperSize: "A4", widthMm: 210, heightMm: 297, colorType: "BW", colorRatio: 0, leftMarginMm: 20, marginRisk: false },
+    ],
+    machineJobs: [
+      { id: "mj-bw", orderId: "ord-b7-split", machineType: "BW_PRINTER", pageRanges: "1-5", paperSize: "A4", estimatedMinutes: 1, startAt: "2026-12-28T04:05:00.000Z", endAt: "2026-12-28T04:06:00.000Z", status: "QUEUED", isDelayed: false },
+      { id: "mj-bind", orderId: "ord-b7-split", machineType: "BINDING_STATION", pageRanges: "1-5", paperSize: "A4", estimatedMinutes: 12, startAt: "2026-12-28T04:06:00.000Z", endAt: "2026-12-28T04:18:00.000Z", status: "QUEUED", isDelayed: false },
+    ],
+    traces: [],
+    waNotifications: [],
+    risks: [],
+    hitlDecisions: {
+      convertAccidentalColorToBw: false,
+      autoScaleNarrowMargin: true,
+      splitPaperTrays: false,
+      rushDecision: null,
+    },
+  };
+  const splitBytes = await generateWorkTicketPdf(splitOrder);
+  const splitText = await extractTicketText(splitBytes);
+  assert.ok(splitText.includes("Batch 1 (Skala 100%): hal. 1-2, 5."));
+  assert.ok(splitText.includes("Batch 2 (WAJIB Auto-scale 94% geser kanan): hal. 3-4."));
+  assert.ok(!splitText.includes("Gabung urutan hal. A4 / F4"));
+  assert.ok(splitText.includes("Urutan halaman & hasil cetak rapi"));
+
+  const letterOrder: OrderWithDetails = {
+    ...splitOrder,
+    id: "ord-b7-letter",
+    orderCode: "#CT-152",
+    pages: [
+      ...splitOrder.pages.slice(0, 4),
+      { id: 5, orderId: "ord-b7-letter", pageNumber: 5, paperSize: "LETTER", widthMm: 216, heightMm: 279, colorType: "BW", colorRatio: 0, leftMarginMm: 20, marginRisk: false },
+    ],
+  };
+  const letterText = await extractTicketText(await generateWorkTicketPdf(letterOrder));
+  assert.ok(letterText.includes("Letter"));
+  assert.ok(letterText.includes("Gabung urutan hal. A4 / Letter rapi"));
 });

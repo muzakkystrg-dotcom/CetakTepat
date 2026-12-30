@@ -19,7 +19,27 @@ export interface GeminiAssistResult {
 }
 
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
-const GEMINI_TIMEOUT_MS = 8000;
+const GEMINI_TIMEOUT_MS = 1800;
+
+export function validateGeminiSummaryAmounts(
+  summary: string,
+  quote: QuoteBreakdown,
+): boolean {
+  const allowed = new Set([
+    quote.standardTotal,
+    quote.ecoTotal,
+    quote.savingsAmount,
+  ]);
+  const matches = summary.match(/Rp\s*[\d.]+/gi) ?? [];
+  for (const token of matches) {
+    const digits = token.replace(/[^\d]/g, "");
+    const value = Number.parseInt(digits, 10);
+    if (!Number.isFinite(value) || !allowed.has(value)) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function stripMarkdown(text: string): string {
   return text
@@ -73,7 +93,7 @@ export async function parseNoteWithGemini(note: string): Promise<GeminiAssistRes
     const response = await withTimeout(
       ai.models.generateContent({
         model,
-        contents: `Ekstrak preferensi cetak mahasiswa dari catatan berikut (Bahasa Indonesia): "${note}". Panggil fungsi extract_order_intent dengan nilai yang sesuai hanya jika disebut jelas.`,
+        contents: `Ekstrak preferensi cetak mahasiswa dari catatan berikut (Bahasa Indonesia): "${note}". Panggil fungsi extract_order_intent dengan nilai yang sesuai hanya jika disebut jelas. JANGAN petakan 'spiral', 'spiral kawat', 'steples', atau 'booklet' ke SOFT_COVER, HARD_COVER, atau LAKBAN; kosongkan bindingType jika jilid di luar keempat opsi itu.`,
         config: {
           temperature: 0,
           tools: [

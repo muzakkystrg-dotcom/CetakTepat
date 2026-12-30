@@ -21,9 +21,8 @@ interface AgentTraceDrawerProps {
   order: OrderWithDetails | null;
   engineLabel: string;
   isAuditing: boolean;
+  wallClockMs?: number | null;
 }
-
-const CANONICAL_TOOL_SET = new Set<string>(PIPELINE_STEPS.map((s) => s.toolName));
 
 function getStepDotStyle(phase: TracePhase): {
   nodeCls: string;
@@ -80,6 +79,7 @@ export function AgentTraceDrawer({
   order,
   engineLabel,
   isAuditing,
+  wallClockMs,
 }: AgentTraceDrawerProps) {
   const drawerRef = useRef<HTMLDivElement>(null);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
@@ -88,20 +88,26 @@ export function AgentTraceDrawer({
 
   const traces: AgentTraceRecord[] = useMemo(() => order?.traces ?? [], [order?.traces]);
 
-  const completedPipelineSteps = useMemo(() => {
-    const uniqueTools = new Set<string>();
-    for (const trace of traces) {
-      if (CANONICAL_TOOL_SET.has(trace.toolName)) {
-        uniqueTools.add(trace.toolName);
-      }
-    }
-    return uniqueTools.size;
-  }, [traces]);
+  const auditSteps = useMemo(
+    () =>
+      traces.filter(
+        (t) => t.phase !== "HUMAN_DECISION" && t.phase !== "ACTION_EXECUTED",
+      ).length,
+    [traces],
+  );
+  const postHitlSteps = traces.length - auditSteps;
 
   const totalMs = useMemo(
     () => traces.reduce((acc, t) => acc + (Number.isFinite(t.durationMs) ? t.durationMs : 0), 0),
     [traces],
   );
+  const inspectTraceMs = useMemo(() => {
+    const row = traces.find((t) => t.toolName === "inspect_pdf_document");
+    return row && Number.isFinite(row.durationMs) ? row.durationMs : 0;
+  }, [traces]);
+  const displayTotalMs =
+    wallClockMs && wallClockMs > totalMs ? wallClockMs : totalMs;
+  const pipelineMs = Math.max(0, displayTotalMs - inspectTraceMs);
 
   if (!isOpen) return null;
 
@@ -135,13 +141,23 @@ export function AgentTraceDrawer({
                 Jejak Eksekusi Agen
               </h2>
               {order ? (
-                <p className="mt-1 text-xs text-[var(--color-muted-foreground)] tabular-nums">
-                  Order{" "}
-                  <span className="mono font-medium text-[var(--color-foreground)]">
-                    {order.orderCode}
-                  </span>{" "}
-                  · {completedPipelineSteps} dari 7 langkah selesai ({totalMs} ms)
-                </p>
+                <div className="mt-1 space-y-0.5 text-xs text-[var(--color-muted-foreground)] tabular-nums">
+                  <p>
+                    Order{" "}
+                    <span className="mono font-medium text-[var(--color-foreground)]">
+                      {order.orderCode}
+                    </span>{" "}
+                    · {traces.length} langkah tercatat
+                    {postHitlSteps > 0
+                      ? ` (${auditSteps} audit + ${postHitlSteps} pasca-HITL)`
+                      : ""}{" "}
+                    · {formatDurationMs(displayTotalMs)}
+                  </p>
+                  <p className="text-[11px]">
+                    Inspeksi PDF {formatDurationMs(inspectTraceMs)} + Pipeline{" "}
+                    {formatDurationMs(pipelineMs)}
+                  </p>
+                </div>
               ) : (
                 <p className="mt-1 text-xs text-[var(--color-muted-foreground)]">
                   Pipeline pemeriksaan 7 langkah dengan gerbang Stop-Before-Print.
