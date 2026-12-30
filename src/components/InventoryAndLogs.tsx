@@ -5,6 +5,7 @@ import {
   bindingLabel,
   formatDateTimeWib,
   formatRupiah,
+  normalizeWaMePhone,
   orderStatusLabel,
   paymentStatusLabel,
   printModeLabel,
@@ -354,7 +355,7 @@ export function InventoryAndLogs({
                                 void handleStockDelta(item, delta);
                               }}
                               disabled={savingSku === item.sku}
-                              className={`inline-flex min-h-[44px] items-center rounded-[var(--radius-md)] border px-3 py-2 text-xs font-semibold tabular-nums transition-colors disabled:opacity-50 ${
+                              className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--radius-md)] border px-3 py-2 text-xs font-semibold tabular-nums transition-colors disabled:opacity-50 ${
                                 delta < 0
                                   ? "border-[var(--color-destructive-border)] bg-[var(--color-destructive-surface-subtle)] text-[var(--color-destructive-ink)]"
                                   : "border-[var(--color-input-border)] bg-[var(--color-card)] text-[var(--color-primary)] hover:bg-[var(--color-primary-soft)]"
@@ -489,7 +490,7 @@ export function InventoryAndLogs({
                                       void handleStockDelta(item, delta);
                                     }}
                                     disabled={savingSku === item.sku}
-                                    className={`inline-flex min-h-[30px] items-center rounded-[var(--radius-sm)] border px-2 text-[11px] font-semibold tabular-nums transition-colors disabled:opacity-50 ${
+                                    className={`inline-flex min-h-[30px] shrink-0 whitespace-nowrap items-center rounded-[var(--radius-sm)] border px-2 text-[11px] font-semibold tabular-nums transition-colors disabled:opacity-50 ${
                                       delta < 0
                                         ? "border-[var(--color-destructive-border)] bg-[var(--color-destructive-surface-subtle)] text-[var(--color-destructive-ink)]"
                                         : "border-[var(--color-input-border)] bg-[var(--color-card)] text-[var(--color-primary)] hover:bg-[var(--color-primary-soft)]"
@@ -498,33 +499,35 @@ export function InventoryAndLogs({
                                     {delta > 0 ? `+${delta}` : `${delta}`}
                                   </button>
                                 ))}
-                                <input
-                                  type="number"
-                                  inputMode="numeric"
-                                  placeholder="+/-"
-                                  value={customVal}
-                                  aria-label={`Jumlah kustom stok ${item.name}`}
-                                  onChange={(e) =>
-                                    setCustomDeltas((prev) => ({
-                                      ...prev,
-                                      [item.sku]: e.target.value,
-                                    }))
-                                  }
-                                  className="min-h-[30px] w-16 rounded-[var(--radius-sm)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-2 text-right text-xs text-[var(--color-foreground)] tabular-nums"
-                                />
-                                <button
-                                  type="button"
-                                  disabled={savingSku === item.sku || !customVal.trim()}
-                                  onClick={() => {
-                                    const parsed = Number(customVal);
-                                    if (Number.isInteger(parsed) && parsed !== 0) {
-                                      void handleStockDelta(item, parsed);
+                                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
+                                  <input
+                                    type="number"
+                                    inputMode="numeric"
+                                    placeholder="+/-"
+                                    value={customVal}
+                                    aria-label={`Jumlah kustom stok ${item.name}`}
+                                    onChange={(e) =>
+                                      setCustomDeltas((prev) => ({
+                                        ...prev,
+                                        [item.sku]: e.target.value,
+                                      }))
                                     }
-                                  }}
-                                  className="min-h-[30px] rounded-[var(--radius-sm)] border border-[var(--color-input-border)] bg-[var(--color-muted)] px-2 text-[11px] font-semibold text-[var(--color-foreground)] disabled:opacity-45"
-                                >
-                                  OK
-                                </button>
+                                    className="min-h-[30px] w-16 rounded-[var(--radius-sm)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-2 text-right text-xs text-[var(--color-foreground)] tabular-nums"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={savingSku === item.sku || !customVal.trim()}
+                                    onClick={() => {
+                                      const parsed = Number(customVal);
+                                      if (Number.isInteger(parsed) && parsed !== 0) {
+                                        void handleStockDelta(item, parsed);
+                                      }
+                                    }}
+                                    className="min-h-[30px] shrink-0 whitespace-nowrap rounded-[var(--radius-sm)] border border-[var(--color-input-border)] bg-[var(--color-muted)] px-2.5 text-[11px] font-semibold text-[var(--color-foreground)] disabled:opacity-45"
+                                  >
+                                    OK
+                                  </button>
+                                </span>
                               </div>
                             </td>
                           </tr>
@@ -600,7 +603,7 @@ export function InventoryAndLogs({
                             type="number"
                             inputMode="numeric"
                             min={1}
-                            step={50}
+                            step={1}
                             value={val}
                             aria-label={`Tarif ${rule.label}`}
                             aria-invalid={Boolean(err)}
@@ -642,6 +645,25 @@ export function InventoryAndLogs({
                             <Save aria-hidden="true" className="h-3.5 w-3.5" />
                             {savingRule === rule.ruleKey ? "..." : "Simpan"}
                           </button>
+                          {(dirty || err) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPriceDrafts((prev) => ({
+                                  ...prev,
+                                  [rule.ruleKey]: String(rule.unitPrice),
+                                }));
+                                setPriceErrors((prev) => {
+                                  const next = { ...prev };
+                                  delete next[rule.ruleKey];
+                                  return next;
+                                });
+                              }}
+                              className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-xs font-semibold text-[var(--color-secondary)] hover:bg-[var(--color-muted)]"
+                            >
+                              Batal
+                            </button>
+                          )}
                         </div>
                         {err && (
                           <p
@@ -698,7 +720,7 @@ export function InventoryAndLogs({
                                 type="number"
                                 inputMode="numeric"
                                 min={1}
-                                step={50}
+                                step={1}
                                 value={val}
                                 aria-label={`Tarif ${rule.label}`}
                                 aria-invalid={Boolean(err)}
@@ -735,21 +757,42 @@ export function InventoryAndLogs({
                               )}
                             </td>
                             <td className="px-4 py-2 text-right align-top">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  void handleSavePrice(rule);
-                                }}
-                                disabled={savingRule === rule.ruleKey || !dirty}
-                                className={`inline-flex min-h-[32px] items-center gap-1 rounded-[var(--radius-md)] border px-3 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
-                                  dirty
-                                    ? "border-[var(--color-primary)] bg-[var(--color-primary)] text-white hover:bg-[var(--color-primary-hover)]"
-                                    : "border-[var(--color-input-border)] bg-[var(--color-card)] text-[var(--color-secondary)] hover:bg-[var(--color-muted)]"
-                                }`}
-                              >
-                                <Save aria-hidden="true" className="h-3 w-3" />
-                                {savingRule === rule.ruleKey ? "..." : "Simpan"}
-                              </button>
+                              <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+                                {(dirty || err) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPriceDrafts((prev) => ({
+                                        ...prev,
+                                        [rule.ruleKey]: String(rule.unitPrice),
+                                      }));
+                                      setPriceErrors((prev) => {
+                                        const next = { ...prev };
+                                        delete next[rule.ruleKey];
+                                        return next;
+                                      });
+                                    }}
+                                    className="inline-flex min-h-[32px] items-center rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-2.5 py-1 text-xs font-semibold text-[var(--color-secondary)] hover:bg-[var(--color-muted)]"
+                                  >
+                                    Batal
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void handleSavePrice(rule);
+                                  }}
+                                  disabled={savingRule === rule.ruleKey || !dirty}
+                                  className={`inline-flex min-h-[32px] items-center gap-1 rounded-[var(--radius-md)] border px-3 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                                    dirty
+                                      ? "border-[var(--color-primary)] bg-[var(--color-primary)] text-white hover:bg-[var(--color-primary-hover)]"
+                                      : "border-[var(--color-input-border)] bg-[var(--color-card)] text-[var(--color-secondary)] hover:bg-[var(--color-muted)]"
+                                  }`}
+                                >
+                                  <Save aria-hidden="true" className="h-3 w-3" />
+                                  {savingRule === rule.ruleKey ? "..." : "Simpan"}
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -1137,10 +1180,16 @@ export function InventoryAndLogs({
                         <span className="text-[var(--color-muted-foreground)] tabular-nums">
                           {wa.recipientPhone}
                         </span>
-                        <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-success-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--color-success-ink)]">
-                          <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
-                          {webhookStatusLabel(wa.webhookStatus)}
-                        </span>
+                        {normalizeWaMePhone(wa.recipientPhone) ? (
+                          <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-success-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--color-success-ink)]">
+                            <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
+                            {webhookStatusLabel(wa.webhookStatus)}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-muted)] px-2 py-0.5 text-xs font-semibold text-[var(--color-secondary)]">
+                            Draft lokal (tanpa nomor WA)
+                          </span>
+                        )}
                       </div>
                       <p className="mt-1 line-clamp-2 text-xs text-[var(--color-muted-foreground)]">
                         {wa.messageBody}

@@ -997,3 +997,59 @@ test("SEC-H3, SEC-H4, SEC-M3 & F-1: clamped margin, content_band ignores full-he
   assert.ok(m3Text.includes("Bolak-Balik"));
   assert.ok(m3Text.includes("5 lbr"));
 });
+
+test("R3-P0-02 & R3-P1-04: multi-tray ticket renders all BW sub-jobs and dynamic checklist omits Color/Binding when unused", async () => {
+  const splitOrder: OrderWithDetails = {
+    id: "ord-r3-split",
+    orderCode: "#CT-202",
+    customerName: "Rani Multi Tray",
+    customerPhone: "0812-0000-0202",
+    fileName: "campuran-a4-f4-letter.pdf",
+    pageCount: 6,
+    copies: 1,
+    printMode: "SINGLE_SIDED",
+    bindingType: "NONE",
+    coverColor: "NONE",
+    isRush: false,
+    deadlineAt: "2026-12-30T08:00:00.000Z",
+    customerNote: "",
+    status: "APPROVED",
+    quoteStandard: 2400,
+    quoteFinal: 2400,
+    savingsAmount: 0,
+    riskSummaryJson: "[]",
+    hitlDecisionsJson: "{}",
+    auditQueueVersion: null,
+    createdAt: "2026-12-30T04:00:00.000Z",
+    pages: [
+      { id: 1, orderId: "ord-r3-split", pageNumber: 1, paperSize: "A4", widthMm: 210, heightMm: 297, colorType: "BW", colorRatio: 0, leftMarginMm: 20, marginRisk: false },
+      { id: 2, orderId: "ord-r3-split", pageNumber: 2, paperSize: "A4", widthMm: 210, heightMm: 297, colorType: "BW", colorRatio: 0, leftMarginMm: 20, marginRisk: false },
+      { id: 3, orderId: "ord-r3-split", pageNumber: 3, paperSize: "F4", widthMm: 215, heightMm: 330, colorType: "BW", colorRatio: 0, leftMarginMm: 20, marginRisk: false },
+      { id: 4, orderId: "ord-r3-split", pageNumber: 4, paperSize: "F4", widthMm: 215, heightMm: 330, colorType: "BW", colorRatio: 0, leftMarginMm: 20, marginRisk: false },
+      { id: 5, orderId: "ord-r3-split", pageNumber: 5, paperSize: "LETTER", widthMm: 216, heightMm: 279, colorType: "BW", colorRatio: 0, leftMarginMm: 20, marginRisk: false },
+      { id: 6, orderId: "ord-r3-split", pageNumber: 6, paperSize: "LETTER", widthMm: 216, heightMm: 279, colorType: "BW", colorRatio: 0, leftMarginMm: 20, marginRisk: false },
+    ],
+    machineJobs: [
+      { id: "mj-bw-a4", orderId: "ord-r3-split", machineType: "BW_PRINTER", pageRanges: "1-2", paperSize: "A4", estimatedMinutes: 1, startAt: "2026-12-30T04:05:00.000Z", endAt: "2026-12-30T04:06:00.000Z", status: "QUEUED", isDelayed: false },
+      { id: "mj-bw-f4", orderId: "ord-r3-split", machineType: "BW_PRINTER", pageRanges: "3-4", paperSize: "F4", estimatedMinutes: 1, startAt: "2026-12-30T04:06:00.000Z", endAt: "2026-12-30T04:07:00.000Z", status: "QUEUED", isDelayed: false },
+      { id: "mj-bw-let", orderId: "ord-r3-split", machineType: "BW_PRINTER", pageRanges: "5-6", paperSize: "LETTER", estimatedMinutes: 1, startAt: "2026-12-30T04:07:00.000Z", endAt: "2026-12-30T04:08:00.000Z", status: "QUEUED", isDelayed: false },
+    ],
+    traces: [],
+    waNotifications: [],
+    risks: [],
+    hitlDecisions: {
+      convertAccidentalColorToBw: false,
+      autoScaleNarrowMargin: false,
+      splitPaperTrays: true,
+      rushDecision: null,
+    },
+  };
+  const text = await extractTicketText(await generateWorkTicketPdf(splitOrder));
+  assert.ok(text.includes("1-2"), "Missing A4 sub-job range 1-2");
+  assert.ok(text.includes("3-4"), "Missing F4 sub-job range 3-4");
+  assert.ok(text.includes("5-6"), "Missing Letter sub-job range 5-6");
+  assert.ok(text.includes("A4") && text.includes("F4") && text.includes("Letter"));
+  assert.ok(!text.includes("Printer Warna selesai & cek halaman"), "Color checklist should be omitted");
+  assert.ok(text.includes("Serah terima hasil cetak ke pelanggan"), "Expected no-binding handover checklist");
+  assert.ok(!text.includes("Jilid & serah terima pelanggan"), "Binding checklist should be omitted");
+});

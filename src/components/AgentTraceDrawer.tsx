@@ -234,11 +234,46 @@ export function AgentTraceDrawer({
                   order?.status !== "AWAITING_APPROVAL";
                 const isExpanded = Boolean(expandedIds[trace.id]);
                 let prettyPayload = trace.payloadJson;
+                let parsedPayload: {
+                  engineUsed?: string;
+                  stepEngine?: string;
+                  fallbackReason?: string | null;
+                  stepFallbackReason?: string | null;
+                } | null = null;
                 try {
-                  prettyPayload = JSON.stringify(JSON.parse(trace.payloadJson), null, 2);
+                  parsedPayload = JSON.parse(trace.payloadJson) as {
+                    engineUsed?: string;
+                    stepEngine?: string;
+                    fallbackReason?: string | null;
+                    stepFallbackReason?: string | null;
+                  };
+                  prettyPayload = JSON.stringify(parsedPayload, null, 2);
                 } catch {
                   // Keep raw payload text
                 }
+                const isGeminiStep =
+                  trace.toolName === "parse_customer_note" ||
+                  trace.toolName === "hitl_approval_gate";
+                const stepEngine = parsedPayload?.stepEngine ?? parsedPayload?.engineUsed;
+                const stepFallback =
+                  parsedPayload?.stepFallbackReason ??
+                  (stepEngine !== "gemini" ? parsedPayload?.fallbackReason : null);
+                const stepEngineBadge = isGeminiStep
+                  ? stepFallback
+                    ? {
+                        label: "Fallback deterministik",
+                        cls: "bg-[var(--color-accent-soft)] text-[var(--color-accent-ink)]",
+                      }
+                    : stepEngine === "gemini"
+                      ? {
+                          label: `Gemini ${formatDurationMs(trace.durationMs)}`,
+                          cls: "bg-[var(--color-primary-soft)] text-[var(--color-primary)]",
+                        }
+                      : {
+                          label: "Deterministik",
+                          cls: "bg-[var(--color-muted)] text-[var(--color-secondary)]",
+                        }
+                  : null;
 
                 return (
                   <div key={trace.id} className="relative flex gap-3 pb-4">
@@ -263,11 +298,20 @@ export function AgentTraceDrawer({
                     <div className="min-w-0 flex-1 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] p-3 text-xs">
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <span
-                            className={`inline-block rounded-[var(--radius-sm)] px-2 py-0.5 text-[11px] font-semibold ${style.badgeCls}`}
-                          >
-                            {style.badgeLabel}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-block rounded-[var(--radius-sm)] px-2 py-0.5 text-[11px] font-semibold ${style.badgeCls}`}
+                            >
+                              {style.badgeLabel}
+                            </span>
+                            {stepEngineBadge && (
+                              <span
+                                className={`inline-block rounded-[var(--radius-sm)] px-2 py-0.5 text-[11px] font-semibold tabular-nums ${stepEngineBadge.cls}`}
+                              >
+                                {stepEngineBadge.label}
+                              </span>
+                            )}
+                          </div>
                           <div className="mt-1 break-all mono text-[12px] font-semibold text-[var(--color-foreground)]">
                             {trace.stepIndex}. {trace.toolName}
                           </div>

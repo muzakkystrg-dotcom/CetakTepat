@@ -250,41 +250,81 @@ function statusMeta(status: string): {
   }
 }
 
+interface MachineCardRow {
+  pageRangeLines: string[];
+  paperLabel: string;
+  durationLabel: string;
+  scheduleLabel: string;
+  isDelayed: boolean;
+  rowH: number;
+}
+
 interface MachineCardLayout {
   headerH: number;
   metaH: number;
   lineHeight: number;
   cardH: number;
-  pageRangeLines: string[];
+  rows: MachineCardRow[];
   wrappedLines: string[];
 }
 
 function measureMachineCard(params: {
-  job?: MachineJobRecord;
+  jobs: MachineJobRecord[];
   lines: string[];
   emptyText: string;
   font: PDFFont;
   mono: PDFFont;
   monoBold: PDFFont;
 }): MachineCardLayout {
-  const { job, lines, emptyText, font, mono, monoBold } = params;
-  const contentLines = job ? lines : [emptyText];
+  const { jobs, lines, emptyText, font, mono, monoBold } = params;
+  const hasJobs = jobs.length > 0;
+  const contentLines = hasJobs ? lines : [emptyText];
   const wrappedLines = contentLines.flatMap((rawLine) =>
-    wrapText(rawLine, job ? font : mono, 8.3, CONTENT_WIDTH - 28, 8),
+    wrapText(rawLine, hasJobs ? font : mono, 8.3, CONTENT_WIDTH - 28, 8),
   );
-  const pageRangeLines = job
-    ? wrapText(safeText(job.pageRanges), monoBold, 8.5, 185, 3)
-    : [];
   const lineHeight = 11.5;
   const headerH = 26;
-  const metaH = job ? Math.max(34, 16 + pageRangeLines.length * 10.5 + 8) : 0;
+
+  let metaH = 0;
+  const rows: MachineCardRow[] = [];
+  if (jobs.length === 1) {
+    const job = jobs[0];
+    const pageRangeLines = wrapText(safeText(job.pageRanges), monoBold, 8.5, 185, 3);
+    const rowH = Math.max(34, 16 + pageRangeLines.length * 10.5 + 8);
+    rows.push({
+      pageRangeLines,
+      paperLabel: safeText(formatPaperSizeLabel(job.paperSize)),
+      durationLabel: `${job.estimatedMinutes} mnt`,
+      scheduleLabel: `${formatWibTime(job.startAt)} - ${formatWibTime(job.endAt)}`,
+      isDelayed: job.isDelayed,
+      rowH,
+    });
+    metaH = rowH;
+  } else if (jobs.length > 1) {
+    metaH = 18;
+    for (const job of jobs) {
+      const pageRangeLines = wrapText(safeText(job.pageRanges), monoBold, 8.2, 165, 2);
+      const rowH = Math.max(20, pageRangeLines.length * 10.5 + 8);
+      rows.push({
+        pageRangeLines,
+        paperLabel: safeText(formatPaperSizeLabel(job.paperSize)),
+        durationLabel: `${job.estimatedMinutes} mnt`,
+        scheduleLabel: `${formatWibTime(job.startAt)} - ${formatWibTime(job.endAt)}`,
+        isDelayed: job.isDelayed,
+        rowH,
+      });
+      metaH += rowH;
+    }
+    metaH += 4;
+  }
+
   const bodyH = Math.max(22, wrappedLines.length * lineHeight + 12);
   return {
     headerH,
     metaH,
     lineHeight,
     cardH: headerH + metaH + bodyH,
-    pageRangeLines,
+    rows,
     wrappedLines,
   };
 }
@@ -296,7 +336,7 @@ function drawMachineCard(
     title: string;
     subtitle: string;
     accentColor: ReturnType<typeof rgb>;
-    job?: MachineJobRecord;
+    jobs: MachineJobRecord[];
     layout: MachineCardLayout;
     font: PDFFont;
     bold: PDFFont;
@@ -309,7 +349,7 @@ function drawMachineCard(
     title,
     subtitle,
     accentColor,
-    job,
+    jobs,
     layout,
     font,
     bold,
@@ -317,7 +357,10 @@ function drawMachineCard(
     monoBold,
   } = params;
 
-  const { headerH, metaH, lineHeight, cardH, pageRangeLines, wrappedLines } = layout;
+  const { headerH, metaH, lineHeight, cardH, rows, wrappedLines } = layout;
+  const hasJobs = jobs.length > 0;
+  const anyDelayed = jobs.some((j) => j.isDelayed);
+  const totalMinutes = jobs.reduce((acc, j) => acc + j.estimatedMinutes, 0);
   const bottomY = yTop - cardH;
 
   page.drawRectangle({
@@ -326,8 +369,8 @@ function drawMachineCard(
     width: CONTENT_WIDTH,
     height: cardH,
     color: COLORS.white,
-    borderColor: job?.isDelayed ? COLORS.red : COLORS.border,
-    borderWidth: job?.isDelayed ? 1.2 : 0.8,
+    borderColor: anyDelayed ? COLORS.red : COLORS.border,
+    borderWidth: anyDelayed ? 1.2 : 0.8,
   });
 
   // Left accent bar
@@ -336,7 +379,7 @@ function drawMachineCard(
     y: bottomY,
     width: 4,
     height: cardH,
-    color: job?.isDelayed ? COLORS.red : accentColor,
+    color: anyDelayed ? COLORS.red : accentColor,
   });
 
   // Header strip
@@ -369,8 +412,8 @@ function drawMachineCard(
     color: COLORS.subtle,
   });
 
-  if (job) {
-    const rightBadge = job.isDelayed ? "TERLAMBAT" : `${job.estimatedMinutes} mnt`;
+  if (hasJobs) {
+    const rightBadge = anyDelayed ? "TERLAMBAT" : `${totalMinutes} mnt`;
     const badgeW =
       monoBold.widthOfTextAtSize(safeText(rightBadge), 7.5) + 12;
     drawBadge(
@@ -379,52 +422,116 @@ function drawMachineCard(
       A4_WIDTH - PAGE_MARGIN - badgeW - 8,
       yTop - 20,
       monoBold,
-      job.isDelayed ? COLORS.redSoft : COLORS.greenSoft,
-      job.isDelayed ? COLORS.red : COLORS.green,
+      anyDelayed ? COLORS.redSoft : COLORS.greenSoft,
+      anyDelayed ? COLORS.red : COLORS.green,
     );
 
-    const metaY = yTop - headerH - 13;
-    page.drawText("RENTANG HAL.", {
-      x: PAGE_MARGIN + 13,
-      y: metaY,
-      size: 6.5,
-      font: bold,
-      color: COLORS.subtle,
-    });
-    pageRangeLines.forEach((seg, idx) => {
-      page.drawText(seg, {
+    if (rows.length === 1) {
+      const row = rows[0];
+      const metaY = yTop - headerH - 13;
+      page.drawText("RENTANG HAL.", {
         x: PAGE_MARGIN + 13,
-        y: metaY - 12 - idx * 10.5,
-        size: 8.5,
-        font: monoBold,
-        color: COLORS.inkDark,
-      });
-    });
-
-    const otherCols = [
-      { label: "UKURAN KERTAS", value: safeText(formatPaperSizeLabel(job.paperSize)), x: PAGE_MARGIN + 205, w: 100 },
-      {
-        label: "JADWAL (WIB)",
-        value: `${formatWibTime(job.startAt)} - ${formatWibTime(job.endAt)}`,
-        x: PAGE_MARGIN + 315,
-        w: 190,
-      },
-    ];
-    for (const col of otherCols) {
-      page.drawText(col.label, {
-        x: col.x,
         y: metaY,
         size: 6.5,
         font: bold,
         color: COLORS.subtle,
       });
-      const valLines = wrapText(col.value, monoBold, 8.5, col.w, 1);
-      page.drawText(valLines[0] ?? "-", {
-        x: col.x,
-        y: metaY - 12,
-        size: 8.5,
-        font: monoBold,
-        color: COLORS.inkDark,
+      row.pageRangeLines.forEach((seg, idx) => {
+        page.drawText(seg, {
+          x: PAGE_MARGIN + 13,
+          y: metaY - 12 - idx * 10.5,
+          size: 8.5,
+          font: monoBold,
+          color: COLORS.inkDark,
+        });
+      });
+
+      const otherCols = [
+        { label: "UKURAN KERTAS", value: row.paperLabel, x: PAGE_MARGIN + 205, w: 100 },
+        {
+          label: "JADWAL (WIB)",
+          value: row.scheduleLabel,
+          x: PAGE_MARGIN + 315,
+          w: 190,
+        },
+      ];
+      for (const col of otherCols) {
+        page.drawText(col.label, {
+          x: col.x,
+          y: metaY,
+          size: 6.5,
+          font: bold,
+          color: COLORS.subtle,
+        });
+        const valLines = wrapText(col.value, monoBold, 8.5, col.w, 1);
+        page.drawText(valLines[0] ?? "-", {
+          x: col.x,
+          y: metaY - 12,
+          size: 8.5,
+          font: monoBold,
+          color: COLORS.inkDark,
+        });
+      }
+    } else {
+      // R3-P0-02: Render every split-tray sub-job row with page ranges, paper size, duration, and WIB window.
+      const colHeaderY = yTop - headerH - 12;
+      const headers = [
+        { label: "RENTANG HAL.", x: PAGE_MARGIN + 13 },
+        { label: "UKURAN KERTAS", x: PAGE_MARGIN + 185 },
+        { label: "DURASI", x: PAGE_MARGIN + 275 },
+        { label: "JADWAL (WIB)", x: PAGE_MARGIN + 340 },
+      ];
+      for (const h of headers) {
+        page.drawText(h.label, {
+          x: h.x,
+          y: colHeaderY,
+          size: 6.5,
+          font: bold,
+          color: COLORS.subtle,
+        });
+      }
+      let rowTop = yTop - headerH - 18;
+      rows.forEach((row, rIdx) => {
+        if (rIdx > 0) {
+          page.drawLine({
+            start: { x: PAGE_MARGIN + 13, y: rowTop },
+            end: { x: A4_WIDTH - PAGE_MARGIN - 10, y: rowTop },
+            thickness: 0.35,
+            color: COLORS.border,
+          });
+        }
+        const textBase = rowTop - 12;
+        row.pageRangeLines.forEach((seg, idx) => {
+          page.drawText(seg, {
+            x: PAGE_MARGIN + 13,
+            y: textBase - idx * 10.5,
+            size: 8.2,
+            font: monoBold,
+            color: row.isDelayed ? COLORS.red : COLORS.inkDark,
+          });
+        });
+        page.drawText(wrapText(row.paperLabel, monoBold, 8.2, 84, 1)[0] ?? "-", {
+          x: PAGE_MARGIN + 185,
+          y: textBase,
+          size: 8.2,
+          font: monoBold,
+          color: COLORS.inkDark,
+        });
+        page.drawText(row.durationLabel, {
+          x: PAGE_MARGIN + 275,
+          y: textBase,
+          size: 8.2,
+          font: monoBold,
+          color: COLORS.inkDark,
+        });
+        page.drawText(wrapText(row.scheduleLabel, monoBold, 8.2, 165, 1)[0] ?? "-", {
+          x: PAGE_MARGIN + 340,
+          y: textBase,
+          size: 8.2,
+          font: monoBold,
+          color: row.isDelayed ? COLORS.red : COLORS.inkDark,
+        });
+        rowTop -= row.rowH;
       });
     }
 
@@ -442,8 +549,8 @@ function drawMachineCard(
       x: PAGE_MARGIN + 13,
       y: textY,
       size: 8.3,
-      font: job ? font : mono,
-      color: job ? COLORS.muted : COLORS.subtle,
+      font: hasJobs ? font : mono,
+      color: hasJobs ? COLORS.muted : COLORS.subtle,
     });
     textY -= lineHeight;
   }
@@ -709,9 +816,9 @@ export async function generateWorkTicketPdf(
   // 3. Machine Instruction Cards
   y = drawSectionTitle(page, "Instruksi Kerja 3 Mesin Produksi", y, bold);
 
-  const bwJob = order.machineJobs.find((j) => j.machineType === "BW_PRINTER");
-  const colorJob = order.machineJobs.find((j) => j.machineType === "COLOR_PRINTER");
-  const bindJob = order.machineJobs.find((j) => j.machineType === "BINDING_STATION");
+  const bwJobs = order.machineJobs.filter((j) => j.machineType === "BW_PRINTER");
+  const colorJobs = order.machineJobs.filter((j) => j.machineType === "COLOR_PRINTER");
+  const bindJobs = order.machineJobs.filter((j) => j.machineType === "BINDING_STATION");
 
   const activeBwPages = order.pages.filter(
     (p) =>
@@ -771,7 +878,7 @@ export async function generateWorkTicketPdf(
   }
 
   const bwLayout = measureMachineCard({
-    job: bwJob,
+    jobs: bwJobs,
     lines: bwNotes,
     emptyText: "Tidak ada sub-job cetak hitam-putih pada pesanan ini.",
     font,
@@ -784,7 +891,7 @@ export async function generateWorkTicketPdf(
     title: "1. Printer BW Cepat",
     subtitle: "(kecepatan acuan 40 hal./menit)",
     accentColor: COLORS.inkNavy,
-    job: bwJob,
+    jobs: bwJobs,
     layout: bwLayout,
     font,
     bold,
@@ -856,7 +963,7 @@ export async function generateWorkTicketPdf(
   }
 
   const colorLayout = measureMachineCard({
-    job: colorJob,
+    jobs: colorJobs,
     lines: colorNotes,
     emptyText:
       accidentalPages.length > 0 && hitl?.convertAccidentalColorToBw
@@ -872,7 +979,7 @@ export async function generateWorkTicketPdf(
     title: "2. Printer Warna",
     subtitle: "(kecepatan acuan 8 hal./menit)",
     accentColor: COLORS.amber,
-    job: colorJob,
+    jobs: colorJobs,
     layout: colorLayout,
     font,
     bold,
@@ -894,7 +1001,7 @@ export async function generateWorkTicketPdf(
   }
 
   const bindLayout = measureMachineCard({
-    job: bindJob,
+    jobs: bindJobs,
     lines: bindNotes,
     emptyText: "Tanpa jilid. Gabungkan hasil cetak sesuai urutan halaman untuk diserahkan.",
     font,
@@ -907,7 +1014,7 @@ export async function generateWorkTicketPdf(
     title: "3. Meja Jilid & Finishing",
     subtitle: "(tahap akhir setelah seluruh cetak selesai)",
     accentColor: COLORS.green,
-    job: bindJob,
+    jobs: bindJobs,
     layout: bindLayout,
     font,
     bold,
@@ -938,14 +1045,23 @@ export async function generateWorkTicketPdf(
     color: COLORS.inkNavy,
   });
 
-  const checks = [
-    "Printer BW selesai & margin aman",
-    "Printer Warna selesai & cek halaman",
+  const checks: string[] = [];
+  if (bwJobs.length > 0) {
+    checks.push("Printer BW selesai & margin aman");
+  }
+  if (colorJobs.length > 0) {
+    checks.push("Printer Warna selesai & cek halaman");
+  }
+  checks.push(
     hasMixedPapers
       ? `Gabung urutan hal. ${formattedPaperSizes.join(" / ")} rapi`
       : "Urutan halaman & hasil cetak rapi",
-    "Jilid & serah terima pelanggan",
-  ];
+  );
+  checks.push(
+    order.bindingType === "NONE"
+      ? "Serah terima hasil cetak ke pelanggan"
+      : "Jilid & serah terima pelanggan",
+  );
   checks.forEach((label, idx) => {
     const col = idx % 2;
     const row = Math.floor(idx / 2);

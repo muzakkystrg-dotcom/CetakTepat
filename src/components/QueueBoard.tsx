@@ -88,6 +88,30 @@ export function QueueBoard({
     }
   };
 
+  const inProgressByMachine = useMemo(() => {
+    const map = new Map<MachineType, string>();
+    for (const job of activeJobs) {
+      if (job.status === "IN_PROGRESS" && !map.has(job.machineType)) {
+        map.set(job.machineType, job.id);
+      }
+    }
+    return map;
+  }, [activeJobs]);
+
+  const incompletePrintOrderIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const job of activeJobs) {
+      if (
+        (job.machineType === "BW_PRINTER" || job.machineType === "COLOR_PRINTER") &&
+        job.status !== "COMPLETED" &&
+        job.status !== "CANCELLED"
+      ) {
+        ids.add(job.orderId);
+      }
+    }
+    return ids;
+  }, [activeJobs]);
+
   const grouped = useMemo(() => {
     const map: Record<MachineType, MachineJobRecord[]> = {
       BW_PRINTER: [],
@@ -352,6 +376,21 @@ export function QueueBoard({
                     const order = orderById.get(job.orderId);
                     const isCompleted = job.status === "COMPLETED";
                     const isRunning = job.status === "IN_PROGRESS";
+                    const activeMachineJobId = inProgressByMachine.get(job.machineType);
+                    const waitingOnPrint =
+                      col.type === "BINDING_STATION" &&
+                      incompletePrintOrderIds.has(job.orderId);
+                    const machineBusy = Boolean(
+                      activeMachineJobId && activeMachineJobId !== job.id,
+                    );
+                    const blockReason =
+                      job.status === "QUEUED"
+                        ? waitingOnPrint
+                          ? "Menunggu BW & Warna"
+                          : machineBusy
+                            ? "Mesin sedang dipakai"
+                            : null
+                        : null;
                     return (
                       <div
                         key={job.id}
@@ -420,9 +459,15 @@ export function QueueBoard({
                             <span className="font-medium text-[var(--color-foreground)] tabular-nums">
                               {formatTimeWib(job.startAt)} - {formatTimeWib(job.endAt)} WIB
                             </span>
-                            {col.type === "BINDING_STATION" && (
-                              <span className="rounded-[var(--radius-sm)] bg-[var(--color-accent-soft)] px-2 py-0.5 font-semibold text-[var(--color-accent-ink)]">
-                                Menunggu BW &amp; Warna
+                            {col.type === "BINDING_STATION" && !isCompleted && !isRunning && (
+                              <span
+                                className={`rounded-[var(--radius-sm)] px-2 py-0.5 font-semibold ${
+                                  waitingOnPrint
+                                    ? "bg-[var(--color-accent-soft)] text-[var(--color-accent-ink)]"
+                                    : "bg-[var(--color-success-soft)] text-[var(--color-success-ink)]"
+                                }`}
+                              >
+                                {waitingOnPrint ? "Menunggu BW & Warna" : "Siap dijilid"}
                               </span>
                             )}
                           </div>
@@ -435,15 +480,21 @@ export function QueueBoard({
                         </button>
 
                         {!isCompleted && (
-                          <div className="mt-2.5 flex justify-end gap-2 border-t border-[var(--color-border)] pt-2.5">
+                          <div className="mt-2.5 flex flex-wrap items-center justify-end gap-2 border-t border-[var(--color-border)] pt-2.5">
+                            {blockReason && (
+                              <span className="mr-auto text-[11px] font-medium text-[var(--color-muted-foreground)]">
+                                {blockReason}
+                              </span>
+                            )}
                             {job.status === "QUEUED" && (
                               <button
                                 type="button"
-                                disabled={updatingJobId === job.id}
+                                disabled={updatingJobId === job.id || Boolean(blockReason)}
+                                title={blockReason ?? undefined}
                                 onClick={() => {
                                   void handleJobTransition(job.id, "IN_PROGRESS");
                                 }}
-                                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-primary)] bg-[var(--color-card)] px-3 py-1.5 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary-soft)] disabled:opacity-50 lg:min-h-[32px]"
+                                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-primary)] bg-[var(--color-card)] px-3 py-1.5 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary-soft)] disabled:cursor-not-allowed disabled:opacity-50 lg:min-h-[32px]"
                               >
                                 <Play aria-hidden="true" className="h-3.5 w-3.5" />
                                 {updatingJobId === job.id ? "..." : "Mulai Cetak"}

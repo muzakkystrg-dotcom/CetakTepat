@@ -206,6 +206,19 @@ export function paymentStatusLabel(status?: PaymentStatus): string {
   }
 }
 
+function nonF4BucketLabel(
+  prefix: "Cetak BW" | "Cetak Warna",
+  sizes: { hasA4: boolean; hasLetter: boolean; hasOther: boolean },
+): string {
+  const parts: string[] = [];
+  if (sizes.hasA4) parts.push("A4");
+  if (sizes.hasLetter) parts.push("Letter");
+  if (sizes.hasOther) parts.push("Lain");
+  if (parts.length === 0) return `${prefix} A4`;
+  const suffix = sizes.hasLetter ? " (tarif A4)" : "";
+  return `${prefix} ${parts.join("/")}${suffix}`;
+}
+
 export function computeLiveQuote(
   inspection: PdfInspectionResult,
   pricingRules: PricingRuleRecord[],
@@ -223,6 +236,8 @@ export function computeLiveQuote(
   let bwF4 = 0;
   let colorA4 = 0;
   let colorF4 = 0;
+  const bwNonF4Sizes = { hasA4: false, hasLetter: false, hasOther: false };
+  const colorNonF4Sizes = { hasA4: false, hasLetter: false, hasOther: false };
   let accidentalColorCount = 0;
   let bwCount = 0;
   let colorCount = 0;
@@ -243,11 +258,21 @@ export function computeLiveQuote(
     if (effectiveColor) {
       colorCount++;
       if (isF4) colorF4++;
-      else colorA4++;
+      else {
+        colorA4++;
+        if (page.paperSize === "LETTER") colorNonF4Sizes.hasLetter = true;
+        else if (page.paperSize === "OTHER") colorNonF4Sizes.hasOther = true;
+        else colorNonF4Sizes.hasA4 = true;
+      }
     } else {
       bwCount++;
       if (isF4) bwF4++;
-      else bwA4++;
+      else {
+        bwA4++;
+        if (page.paperSize === "LETTER") bwNonF4Sizes.hasLetter = true;
+        else if (page.paperSize === "OTHER") bwNonF4Sizes.hasOther = true;
+        else bwNonF4Sizes.hasA4 = true;
+      }
     }
   }
 
@@ -265,7 +290,12 @@ export function computeLiveQuote(
   if (bwA4 > 0) {
     const qty = bwA4 * copies;
     const unitPrice = prices.BW_A4 ?? DEFAULT_PRICING.BW_A4;
-    lines.push({ label: "Cetak BW A4/Lain", qty, unitPrice, subtotal: qty * unitPrice });
+    lines.push({
+      label: nonF4BucketLabel("Cetak BW", bwNonF4Sizes),
+      qty,
+      unitPrice,
+      subtotal: qty * unitPrice,
+    });
   }
   if (bwF4 > 0) {
     const qty = bwF4 * copies;
@@ -275,7 +305,12 @@ export function computeLiveQuote(
   if (colorA4 > 0) {
     const qty = colorA4 * copies;
     const unitPrice = prices.COLOR_A4 ?? DEFAULT_PRICING.COLOR_A4;
-    lines.push({ label: "Cetak Warna A4/Lain", qty, unitPrice, subtotal: qty * unitPrice });
+    lines.push({
+      label: nonF4BucketLabel("Cetak Warna", colorNonF4Sizes),
+      qty,
+      unitPrice,
+      subtotal: qty * unitPrice,
+    });
   }
   if (colorF4 > 0) {
     const qty = colorF4 * copies;
@@ -329,7 +364,10 @@ export function computeLiveMachineSplit(
     colorRanges: compressPageRanges(colorPages),
     bwCount: bwPages.length * safeCopies,
     colorCount: colorPages.length * safeCopies,
-    bindingMinutes: (BINDING_DURATION_MINUTES[bindingType] ?? 0) * safeCopies,
+    bindingMinutes:
+      bindingType === "STEPLES"
+        ? Math.max(2, Math.ceil(safeCopies * 0.4))
+        : (BINDING_DURATION_MINUTES[bindingType] ?? 0) * safeCopies,
   };
 }
 

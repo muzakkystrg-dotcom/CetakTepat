@@ -92,6 +92,22 @@ interface AuditApiResponse {
   error?: string;
 }
 
+function arePricingAndJobsUnchanged(prev: DashboardState, next: DashboardState): boolean {
+  if (prev.pricingRules.length !== next.pricingRules.length) return false;
+  const prevPrice = new Map(prev.pricingRules.map((r) => [r.ruleKey, r.unitPrice]));
+  for (const r of next.pricingRules) {
+    if (prevPrice.get(r.ruleKey) !== r.unitPrice) return false;
+  }
+  if (prev.machineJobs.length !== next.machineJobs.length) return false;
+  const prevJobs = new Map(
+    prev.machineJobs.map((j) => [j.id, `${j.status}|${j.startAt}|${j.endAt}`]),
+  );
+  for (const j of next.machineJobs) {
+    if (prevJobs.get(j.id) !== `${j.status}|${j.startAt}|${j.endAt}`) return false;
+  }
+  return true;
+}
+
 function sanitizeDecisionsForOrder(
   raw: HitlDecisions,
   order: OrderWithDetails,
@@ -254,6 +270,7 @@ export function CetakTepatApp() {
   const navigate = useCallback((tab: ActiveTab, orderId: string | null, replace = false) => {
     setActiveTab(tab);
     setActiveOrderId(orderId);
+    setToast((curr) => (curr && curr.kind !== "error" ? null : curr));
     if (typeof window === "undefined") return;
     const nextUrl = buildUrlSearch(tab, orderId);
     const currentUrl = `${window.location.search || window.location.pathname}`;
@@ -856,9 +873,34 @@ export function CetakTepatApp() {
         const data = (await res.json()) as { state: DashboardState; error?: string };
         if (!res.ok) throw new Error(humanizeRequestError("Penambahan stok", data.error));
         setDashboard(data.state);
+        // R3-P0-03: Advance orderQueueVersions only on self-restock when pricingRules & machineJobs are unchanged.
+        if (
+          prevDashboard &&
+          data.state.queueVersion &&
+          prevDashboard.queueVersion &&
+          arePricingAndJobsUnchanged(prevDashboard, data.state)
+        ) {
+          const prevQv = prevDashboard.queueVersion;
+          const nextQv = data.state.queueVersion;
+          setOrderQueueVersions((curr) => {
+            let changed = false;
+            const updated = { ...curr };
+            for (const o of data.state.orders) {
+              if (o.status !== "AWAITING_APPROVAL") continue;
+              const tracked = curr[o.id] ?? o.auditQueueVersion ?? null;
+              if (tracked === prevQv) {
+                updated[o.id] = nextQv;
+                changed = true;
+              }
+            }
+            return changed ? updated : curr;
+          });
+        }
         showToast(
           "success",
-          `Stok ${item.name} ditambah +${deltaQty} ${item.unit}.`,
+          deltaQty >= 0
+            ? `Stok ${item.name} ditambah +${deltaQty} ${item.unit}.`
+            : `Stok ${item.name} dikurangi ${Math.abs(deltaQty)} ${item.unit}.`,
         );
       } catch (err) {
         if (prevDashboard) setDashboard(prevDashboard);
@@ -1146,8 +1188,14 @@ export function CetakTepatApp() {
         onResetDemo={() => setConfirmResetOpen(true)}
       />
 
-      {/* R2-01: Top-center compact floating toast overlay at z-[60] */}
-      <div className="pointer-events-none fixed top-[56px] left-1/2 z-[60] w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 space-y-2 sm:top-3">
+      {/* R3-P0-01: Bottom-left on desktop, bottom above dock on mobile so header tabs & stepper stay unobstructed */}
+      <div
+        className={`pointer-events-none fixed inset-x-3 z-[60] mx-auto w-auto max-w-md space-y-2 sm:inset-x-auto sm:top-auto sm:left-5 sm:bottom-5 sm:mx-0 sm:w-full ${
+          hasMobileActionDock
+            ? "bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))]"
+            : "bottom-4"
+        }`}
+      >
         <div role="status" aria-live="polite" aria-atomic="true">
           {politeToast && (
             <div

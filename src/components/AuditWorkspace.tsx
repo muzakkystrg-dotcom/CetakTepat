@@ -249,8 +249,7 @@ function orderToFallbackInspection(order: OrderWithDetails): PdfInspectionResult
 function isPageFlagged(page: PageInspection, bindingEnabled: boolean): boolean {
   return (
     (page.marginRisk && bindingEnabled) ||
-    page.paperSize === "F4" ||
-    page.colorType === "FULL_COLOR" ||
+    page.paperSize !== "A4" ||
     page.colorType === "ACCIDENTAL_COLOR"
   );
 }
@@ -337,6 +336,7 @@ export function AuditWorkspace({
   const [deadlineHint, setDeadlineHint] = useState<string | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileAuditTab>("keputusan");
   const [manualNoteChecked, setManualNoteChecked] = useState(false);
+  const [copiesClampedHint, setCopiesClampedHint] = useState(false);
 
   useEffect(() => {
     setDeadlineDraft(String(form.deadlineMinutesFromNow));
@@ -474,8 +474,19 @@ export function AuditWorkspace({
 
   // H-4: Re-evaluate stock risks live from current inventory while awaiting approval so restocking immediately unlocks Approve.
   const displayRisks = useMemo(() => {
-    if (!activeOrder || activeOrder.status !== "AWAITING_APPROVAL" || !displayInspection) {
-      return rawRisks;
+    if (!activeOrder) return rawRisks;
+    // R3-P1-03: Hide pre-decision "Perlu cek" / risk callouts once order is APPROVED.
+    if (activeOrder.status === "APPROVED") return [];
+    const rejectRushSelected =
+      effectiveDecisions.rushDecision === "REJECT_RUSH_TO_REGULAR";
+    if (activeOrder.status !== "AWAITING_APPROVAL" || !displayInspection) {
+      return rejectRushSelected
+        ? rawRisks.filter(
+            (r) =>
+              r.code !== "RUSH_DEADLINE_CONFLICT" &&
+              r.code !== "RUSH_SELF_DEADLINE_MISS",
+          )
+        : rawRisks;
     }
     const bySku = new Map<string, InventoryItemRecord>();
     for (const item of inventory) bySku.set(item.sku, item);
@@ -574,7 +585,11 @@ export function AuditWorkspace({
       }
     }
 
-    const merged = [...nonStockRisks, ...updatedStockRisks];
+    const merged = [...nonStockRisks, ...updatedStockRisks].filter((r) =>
+      effectiveDecisions.rushDecision === "REJECT_RUSH_TO_REGULAR"
+        ? r.code !== "RUSH_DEADLINE_CONFLICT" && r.code !== "RUSH_SELF_DEADLINE_MISS"
+        : true,
+    );
     const hasWarnOrCrit = merged.some(
       (r) => r.severity === "CRITICAL" || r.severity === "WARNING",
     );
@@ -588,7 +603,7 @@ export function AuditWorkspace({
       });
     }
     return merged;
-  }, [activeOrder, displayInspection, effectiveBinding, effectiveCopies, effectivePrintMode, inventory, rawRisks]);
+  }, [activeOrder, displayInspection, effectiveBinding, effectiveCopies, effectiveDecisions.rushDecision, effectivePrintMode, inventory, rawRisks]);
 
   const effectiveSchedule = useMemo(() => {
     if (activeMeta?.schedule) return activeMeta.schedule;
@@ -642,11 +657,13 @@ export function AuditWorkspace({
   const hasShortStock = Boolean(displayRisks.some((r) => r.code === "STOCK_INSUFFICIENT"));
   const needsShortStockBlock =
     hasShortStock && activeOrder?.status === "AWAITING_APPROVAL";
-  const rushConflict = Boolean(
+  const rushConflictRaw = Boolean(
     effectiveSchedule?.hasConflict ||
-      displayRisks.some((r) => r.code === "RUSH_DEADLINE_CONFLICT"),
+      rawRisks.some((r) => r.code === "RUSH_DEADLINE_CONFLICT"),
   );
-  const showRushPanel = Boolean(activeOrder?.isRush || rushConflict);
+  const rushConflict =
+    rushConflictRaw && effectiveDecisions.rushDecision !== "REJECT_RUSH_TO_REGULAR";
+  const showRushPanel = Boolean(activeOrder?.isRush || rushConflictRaw);
   const potentialEcoSavings = liveQuote?.savingsAmount ?? 0;
   const rushFeeRate =
     pricingRules.find((r) => r.ruleKey === "RUSH_FEE")?.unitPrice ?? 5000;
@@ -737,14 +754,50 @@ export function AuditWorkspace({
       ? activeMeta.wallClockMs
       : totalTraceMs;
 
-  const traceEngineLabel =
-    activeMeta?.engineUsed === "gemini"
-      ? "Deterministik + Gemini"
-      : activeMeta?.fallbackReason
-        ? "Gemini (Fallback Deterministik)"
-        : engineMode === "gemini"
-          ? "Deterministik + Gemini"
-          : "Deterministik";
+  const traceEngineLabel = useMemo(() => {
+    const parseTrace = traces.find((t) => t.toolName === "parse_customer_note");
+    const hitlTrace = traces.find((t) => t.toolName === "hitl_approval_gate");
+    if (parseTrace || hitlTrace) {
+      const readPayload = (raw?: string) => {
+        if (!raw) return null;
+        try {
+          return JSON.parse(raw) as {
+            engineUsed?: string;
+            stepEngine?: string;
+            fallbackReason?: string | null;
+            stepFallbackReason?: string | null;
+          };
+        } catch {
+          return null;
+        }
+      };
+      const p1 = readPayload(parseTrace?.payloadJson);
+      const p7 = readPayload(hitlTrace?.payloadJson);
+      const hasFallback = Boolean(
+        p1?.stepFallbackReason || p1?.fallbackReason || p7?.stepFallbackReason || p7?.fallbackReason,
+      );
+      if (hasFallback) return "Gemini (Fallback Deterministik)";
+      const usedGemini =
+        p1?.stepEngine === "gemini" ||
+        p7?.stepEngine === "gemini" ||
+        p1?.engineUsed === "gemini" ||
+        p7?.engineUsed === "gemini";
+      if (usedGemini) return "Deterministik + Gemini";
+      return "Deterministik";
+    }
+    if (activeMeta?.engineUsed === "gemini") return "Deterministik + Gemini";
+    if (activeMeta?.fallbackReason) return "Gemini (Fallback Deterministik)";
+    return engineMode === "gemini" ? "Deterministik + Gemini" : "Deterministik";
+  }, [activeMeta?.engineUsed, activeMeta?.fallbackReason, engineMode, traces]);
+
+  const previewPageWidthMm = useMemo(() => {
+    const pages = activeInspection?.pages ?? [];
+    if (pages.length === 0) return 210;
+    const maxW = Math.max(
+      ...pages.map((p) => (Number.isFinite(p.widthMm) && p.widthMm > 0 ? p.widthMm : 210)),
+    );
+    return Number.isFinite(maxW) && maxW > 0 ? maxW : 210;
+  }, [activeInspection?.pages]);
 
   const handleFileCheck = (file: File | null | undefined) => {
     setDragError(null);
@@ -831,9 +884,9 @@ export function AuditWorkspace({
               : "border-[var(--color-border)]"
         }`}
       >
-        <div className="flex items-center justify-between gap-1 border-b border-[var(--color-border)] bg-[var(--color-background)] px-2 py-1">
+        <div className="flex flex-wrap items-center justify-between gap-1 border-b border-[var(--color-border)] bg-[var(--color-background)] px-2 py-1">
           <span
-            className={`truncate rounded-[var(--radius-sm)] px-2 py-0.5 text-[11px] font-semibold tabular-nums ${badge.cls}`}
+            className={`whitespace-nowrap rounded-[var(--radius-sm)] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${badge.cls}`}
           >
             {badge.label}
           </span>
@@ -879,7 +932,7 @@ export function AuditWorkspace({
             </div>
           ) : (
             <div
-              className="relative flex max-h-full max-w-full w-full flex-col justify-between border border-[var(--color-border)] bg-[var(--color-card)] p-2"
+              className="relative flex max-h-full max-w-full w-full flex-col items-center justify-center border border-dashed border-[var(--color-border)] bg-[var(--color-card)] p-2.5 text-center"
               style={{
                 aspectRatio: `${page.widthMm || 210} / ${page.heightMm || 297}`,
               }}
@@ -893,32 +946,12 @@ export function AuditWorkspace({
                   }}
                 />
               )}
-              <div className="space-y-2 pt-2">
-                <div
-                  className={`h-1.5 rounded-[1px] ${
-                    isMarginAlert
-                      ? "w-5/6 bg-[var(--color-destructive-ink)]"
-                      : "ml-2 w-4/5 bg-[var(--color-border)]"
-                  }`}
-                />
-                <div
-                  className={`h-1.5 rounded-[1px] ${
-                    page.colorType === "ACCIDENTAL_COLOR"
-                      ? "ml-2 w-3/4 bg-[var(--color-primary)]"
-                      : "w-full bg-[var(--color-muted)]"
-                  }`}
-                />
-                <div
-                  className={`h-1.5 rounded-[1px] ${
-                    page.colorType === "FULL_COLOR"
-                      ? "h-7 w-full bg-[var(--color-primary)]"
-                      : "ml-2 w-2/3 bg-[var(--color-muted)]"
-                  }`}
-                />
-                <div className="ml-2 h-1.5 w-4/5 rounded-[1px] bg-[var(--color-muted)]" />
-              </div>
-              <div className="text-center text-[11px] text-[var(--color-muted-foreground)] tabular-nums">
-                {page.leftMarginMm.toFixed(1)} mm
+              <FileText aria-hidden="true" className="mb-1.5 h-5 w-5 text-[var(--color-muted-foreground)]" />
+              <p className="relative z-10 text-[11px] leading-snug text-[var(--color-muted-foreground)]">
+                Pratinjau gambar tidak disimpan pasca-reload. Unggah ulang PDF bila perlu melihat halaman.
+              </p>
+              <div className="relative z-10 mt-1.5 text-[11px] font-medium text-[var(--color-secondary)] tabular-nums">
+                Margin kiri: {page.leftMarginMm.toFixed(1)} mm
               </div>
             </div>
           )}
@@ -1187,7 +1220,7 @@ export function AuditWorkspace({
                       0 mm
                     </span>
                     <span className="relative z-10 font-medium text-[var(--color-muted-foreground)]">
-                      210 mm
+                      {Math.round(previewPageWidthMm)} mm
                     </span>
                   </div>
                 </div>
@@ -1280,13 +1313,24 @@ export function AuditWorkspace({
                       value={form.copies}
                       onChange={(e) => {
                         const val = Number.parseInt(e.target.value, 10);
-                        onFormChange({
-                          ...form,
-                          copies: Number.isFinite(val) ? Math.min(100, Math.max(1, val)) : 1,
-                        });
+                        if (Number.isFinite(val) && val > 100) {
+                          setCopiesClampedHint(true);
+                          onFormChange({ ...form, copies: 100 });
+                        } else {
+                          setCopiesClampedHint(false);
+                          onFormChange({
+                            ...form,
+                            copies: Number.isFinite(val) ? Math.max(1, val) : 1,
+                          });
+                        }
                       }}
                       className="mt-1.5 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base font-medium text-[var(--color-foreground)] tabular-nums sm:min-h-[38px] sm:text-sm"
                     />
+                    {copiesClampedHint && (
+                      <span className="mt-1 block text-[11px] font-medium text-[var(--color-accent-ink)]">
+                        Maksimal 100 rangkap per order, disesuaikan ke 100.
+                      </span>
+                    )}
                   </label>
 
                   <div>
@@ -1835,7 +1879,7 @@ export function AuditWorkspace({
 
             {/* Kolom Kanan (5 cols ~42%, sticky desktop): Kartu Stop-Before-Print */}
             <div
-              className={`space-y-3 lg:sticky lg:top-[76px] lg:col-span-5 ${
+              className={`space-y-3 lg:sticky lg:top-[76px] lg:col-span-5 lg:max-h-[calc(100dvh-216px)] lg:overflow-y-auto ${
                 mobileTab === "keputusan" ? "block" : "hidden lg:block"
               }`}
             >
@@ -1874,7 +1918,7 @@ export function AuditWorkspace({
 
               {/* Kartu Keputusan HITL: Stop-Before-Print */}
               <section
-                className={`overflow-hidden rounded-[var(--radius-lg)] bg-[var(--color-card)] ${
+                className={`overflow-clip rounded-[var(--radius-lg)] bg-[var(--color-card)] ${
                   activeOrder.status === "AWAITING_APPROVAL"
                     ? "border border-[var(--color-accent)]"
                     : activeOrder.status === "APPROVED"
@@ -2139,7 +2183,9 @@ export function AuditWorkspace({
                           <Clock aria-hidden="true" className="h-3.5 w-3.5" />
                           {rushConflict
                             ? "Simulasi konflik order kilat"
-                            : "Pengaturan prioritas order kilat"}
+                            : effectiveDecisions.rushDecision === "REJECT_RUSH_TO_REGULAR"
+                              ? "Order dialihkan ke antrean reguler"
+                              : "Pengaturan prioritas order kilat"}
                         </div>
                         <button
                           type="button"
@@ -2150,7 +2196,8 @@ export function AuditWorkspace({
                         </button>
                       </div>
 
-                      {effectiveSchedule?.impactedOrders &&
+                      {rushConflict &&
+                      effectiveSchedule?.impactedOrders &&
                       effectiveSchedule.impactedOrders.length > 0 ? (
                         <ul className="space-y-1.5">
                           {effectiveSchedule.impactedOrders.map((imp) => (
@@ -2167,9 +2214,9 @@ export function AuditWorkspace({
                           ))}
                         </ul>
                       ) : (
-                        <p className="text-xs text-[var(--color-destructive-ink-strong)]">
-                          {rushConflict
-                            ? "Order kilat menggeser antrean eksisting melewati deadline. Pilih keputusan operator sebelum lanjut."
+                        <p className="text-xs text-[var(--color-secondary)]">
+                          {effectiveDecisions.rushDecision === "REJECT_RUSH_TO_REGULAR"
+                            ? "Biaya kilat dihapus dan order dijadwalkan reguler tanpa menggeser antrean eksisting."
                             : "Order ini ditandai prioritas kilat. Pastikan keputusan antrean sebelum mencetak."}
                         </p>
                       )}

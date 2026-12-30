@@ -1,11 +1,13 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray, ne, notInArray } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { ensureSchema, executeAtomicBatch, getDb } from "@/db";
 import { getCurrentRevision, getDashboardState } from "@/db/queries";
 import { machineJobs } from "@/db/schema";
 import { isSqlConstraintError } from "@/lib/agent/tools";
+import { machineShortLabel } from "@/lib/format";
 import { parseJsonBody } from "@/lib/http";
+import type { MachineType } from "@/lib/types";
 import { resolveWorkspace } from "@/lib/workspace";
 
 export const dynamic = "force-dynamic";
@@ -66,15 +68,91 @@ export async function PATCH(
       );
     }
 
+    // R3-P0-05: Enforce 1 active IN_PROGRESS job per machine and BINDING_STATION print dependency.
+    if (parsed.data.status === "IN_PROGRESS") {
+      const [busyJob] = await db
+        .select({ id: machineJobs.id })
+        .from(machineJobs)
+        .where(
+          and(
+            eq(machineJobs.workspaceId, workspaceId),
+            eq(machineJobs.machineType, existing.machineType),
+            eq(machineJobs.status, "IN_PROGRESS"),
+            ne(machineJobs.id, existing.id),
+          ),
+        )
+        .limit(1);
+
+      if (busyJob) {
+        return applyCookie(
+          NextResponse.json(
+            {
+              error: `Mesin ${machineShortLabel(existing.machineType as MachineType)} sedang mengerjakan order lain. Selesaikan dulu sebelum memulai tugas baru.`,
+            },
+            { status: 409 },
+          ),
+        );
+      }
+
+      if (existing.machineType === "BINDING_STATION") {
+        const [unfinishedPrint] = await db
+          .select({ id: machineJobs.id })
+          .from(machineJobs)
+          .where(
+            and(
+              eq(machineJobs.workspaceId, workspaceId),
+              eq(machineJobs.orderId, existing.orderId),
+              inArray(machineJobs.machineType, ["BW_PRINTER", "COLOR_PRINTER"]),
+              notInArray(machineJobs.status, ["COMPLETED", "CANCELLED"]),
+            ),
+          )
+          .limit(1);
+
+        if (unfinishedPrint) {
+          return applyCookie(
+            NextResponse.json(
+              {
+                error:
+                  "Meja Jilid hanya bisa dimulai setelah seluruh tugas Printer BW dan Printer Warna selesai.",
+              },
+              { status: 409 },
+            ),
+          );
+        }
+      }
+    }
+
     const nowIso = new Date().toISOString();
     let updated = false;
+    const isStarting = parsed.data.status === "IN_PROGRESS";
+    const isBindingStart = isStarting && existing.machineType === "BINDING_STATION";
+    const updateSql = isStarting
+      ? `UPDATE machine_jobs SET status = ? WHERE id = ? AND workspace_id = ? AND status = ? AND NOT EXISTS (SELECT 1 FROM machine_jobs other WHERE other.workspace_id = ? AND other.machine_type = ? AND other.status = 'IN_PROGRESS' AND other.id != ?)${
+          isBindingStart
+            ? ` AND NOT EXISTS (SELECT 1 FROM machine_jobs p WHERE p.workspace_id = ? AND p.order_id = ? AND p.machine_type IN ('BW_PRINTER', 'COLOR_PRINTER') AND p.status NOT IN ('COMPLETED', 'CANCELLED'))`
+            : ""
+        }`
+      : `UPDATE machine_jobs SET status = ? WHERE id = ? AND workspace_id = ? AND status = ?`;
+    const updateParams = isStarting
+      ? [
+          parsed.data.status,
+          id,
+          workspaceId,
+          existing.status,
+          workspaceId,
+          existing.machineType,
+          id,
+          ...(isBindingStart ? [workspaceId, existing.orderId] : []),
+        ]
+      : [parsed.data.status, id, workspaceId, existing.status];
+
     for (let attempt = 0; attempt < 3; attempt++) {
       const rev = await getCurrentRevision(workspaceId);
       try {
         const res = await executeAtomicBatch([
           {
-            sql: `UPDATE machine_jobs SET status = ? WHERE id = ? AND workspace_id = ? AND status = ?`,
-            params: [parsed.data.status, id, workspaceId, existing.status],
+            sql: updateSql,
+            params: updateParams,
           },
           {
             sql: `INSERT INTO workspace_revisions (workspace_id, revision, updated_at) SELECT ?, ?, ? WHERE changes() > 0`,
@@ -84,7 +162,11 @@ export async function PATCH(
         if ((res[0]?.rowsAffected ?? 0) === 0) {
           return applyCookie(
             NextResponse.json(
-              { error: "Status tugas mesin berubah secara bersamaan. Muat ulang halaman." },
+              {
+                error: isStarting
+                  ? "Mesin sedang dipakai atau prasyarat cetak belum selesai. Muat ulang halaman."
+                  : "Status tugas mesin berubah secara bersamaan. Muat ulang halaman.",
+              },
               { status: 409 },
             ),
           );

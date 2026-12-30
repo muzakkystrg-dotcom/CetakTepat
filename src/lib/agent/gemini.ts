@@ -116,7 +116,7 @@ export async function parseNoteWithGemini(note: string): Promise<GeminiAssistRes
     const response = await withTimeout(
       ai.models.generateContent({
         model,
-        contents: `Ekstrak preferensi cetak mahasiswa dari catatan berikut (Bahasa Indonesia): "${note}". Panggil fungsi extract_order_intent dengan nilai yang sesuai hanya jika disebut jelas tanpa negasi (jangan tandai isRush atau preferEcoBw bila diawali tidak/jangan/bukan/tanpa). JANGAN petakan 'ring kawat' atau 'booklet' ke jilid lain; kosongkan bindingType jika jilid di luar enam opsi itu.`,
+        contents: `Ekstrak preferensi cetak mahasiswa dari catatan berikut (Bahasa Indonesia): "${note}". Panggil fungsi extract_order_intent dengan nilai yang sesuai hanya jika disebut jelas tanpa negasi (jangan tandai isRush atau preferEcoBw bila diawali tidak/jangan/bukan/tanpa). JANGAN petakan 'ring kawat', 'spiral plastik', atau 'booklet' ke jilid lain; kosongkan bindingType jika jilid di luar enam opsi itu.`,
         config: {
           temperature: 0,
           tools: [

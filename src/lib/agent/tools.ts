@@ -179,7 +179,7 @@ export function parseCustomerNote(
   } else if (/soft\s*cover|softcover/i.test(text)) {
     bindingType = "SOFT_COVER";
     hints.push("Jilid: Soft Cover");
-  } else if (hasPositiveMatch(text, /\bspiral(?:\s*kawat)?\b/i)) {
+  } else if (hasPositiveMatch(text, /\bspiral(?!\s*plastik)(?:\s*kawat)?\b/i)) {
     bindingType = "SPIRAL";
     hints.push("Jilid: Spiral Kawat");
   } else if (hasPositiveMatch(text, /\b(?:steples|staples)\b/i)) {
@@ -282,7 +282,9 @@ export function parseCustomerNote(
   }
 
   const unsupportedPatterns: RegExp[] = [
-    /\b(?:ring\s*kawat|booklet|laminat(?:ing)?|a3|a5|b5|kuarto|quarto|buram|\d{2,3}\s*gsm|art\s*(?:paper|carton)|glossy)\b/gi,
+    /\b(?:ring\s*kawat|spiral\s+plastik|booklet|laminat(?:ing)?|a3|a5|b5|kuarto|quarto|buram|\d{2,3}\s*gsm|art\s*(?:paper|carton)|glossy)\b/gi,
+    /\b(?:faktur\s+pajak|amplop(?:\s+soal)?|transfer\s+bendahara)\b/gi,
+    /\blusa(?:\s+(?:pagi|siang|sore|malam))?\b/gi,
     /\bhal(?:aman|\.)?\s*\d+(?:\s*(?:-|s\.?d\.?|sampai)\s*\d+)?\s*(?:aja|saja)?\s*(?:yang\s*)?(?:warna|berwarna|bw|hitam[\s-]?putih|saja)\b/gi,
     /\bsisanya\s+(?:bw|warna|hitam[\s-]?putih)\b/gi,
     /\b(?:jam|pukul)\s*\d{1,2}(?:[:.]\d{2})?\s*(?:pagi|siang|sore|malam|wib)?\b/gi,
@@ -319,7 +321,7 @@ export function parseCustomerNote(
     pushUnsupported(`${BINDING_LABELS.STEPLES} (form: ${BINDING_LABELS[fallback.bindingType]})`);
   }
   if (
-    hasPositiveMatch(text, /\bspiral(?:\s*kawat)?\b/i) &&
+    hasPositiveMatch(text, /\bspiral(?!\s*plastik)(?:\s*kawat)?\b/i) &&
     fallback.bindingType !== "SPIRAL"
   ) {
     pushUnsupported(`${BINDING_LABELS.SPIRAL} (form: ${BINDING_LABELS[fallback.bindingType]})`);
@@ -639,19 +641,39 @@ export function calculatePrintQuote(
   let colorF4Qty = 0;
   let accA4Qty = 0;
   let accF4Qty = 0;
+  const bwNonF4Sizes = { hasA4: false, hasLetter: false, hasOther: false };
+  const colorNonF4Sizes = { hasA4: false, hasLetter: false, hasOther: false };
+
+  const trackNonF4 = (
+    target: { hasA4: boolean; hasLetter: boolean; hasOther: boolean },
+    size: PaperSize,
+  ) => {
+    if (size === "LETTER") target.hasLetter = true;
+    else if (size === "OTHER") target.hasOther = true;
+    else target.hasA4 = true;
+  };
 
   if (inspection.pages.length > 0) {
     for (const page of inspection.pages) {
       const isF4 = page.paperSize === "F4";
       if (page.colorType === "BW") {
         if (isF4) bwF4Qty += 1;
-        else bwA4Qty += 1;
+        else {
+          bwA4Qty += 1;
+          trackNonF4(bwNonF4Sizes, page.paperSize);
+        }
       } else if (page.colorType === "ACCIDENTAL_COLOR") {
         if (isF4) accF4Qty += 1;
-        else accA4Qty += 1;
+        else {
+          accA4Qty += 1;
+          trackNonF4(convertAccidentalColorToBw ? bwNonF4Sizes : colorNonF4Sizes, page.paperSize);
+        }
       } else {
         if (isF4) colorF4Qty += 1;
-        else colorA4Qty += 1;
+        else {
+          colorA4Qty += 1;
+          trackNonF4(colorNonF4Sizes, page.paperSize);
+        }
       }
     }
   } else {
@@ -665,6 +687,12 @@ export function calculatePrintQuote(
       bwA4Qty = inspection.bwPages;
       accA4Qty = inspection.accidentalColorPages;
       colorA4Qty = inspection.fullColorPages;
+      for (const s of inspection.paperSizes) {
+        if (s !== "F4") {
+          trackNonF4(bwNonF4Sizes, s);
+          trackNonF4(colorNonF4Sizes, s);
+        }
+      }
     }
   }
 
@@ -691,12 +719,25 @@ export function calculatePrintQuote(
   const activeColorA4 = (colorA4Qty + (convertAccidentalColorToBw ? 0 : accA4Qty)) * copies;
   const activeColorF4 = (colorF4Qty + (convertAccidentalColorToBw ? 0 : accF4Qty)) * copies;
 
+  const fmtNonF4Label = (
+    prefix: "Cetak BW" | "Cetak Warna",
+    sizes: { hasA4: boolean; hasLetter: boolean; hasOther: boolean },
+  ) => {
+    const parts: string[] = [];
+    if (sizes.hasA4) parts.push("A4");
+    if (sizes.hasLetter) parts.push("Letter");
+    if (sizes.hasOther) parts.push("Lain");
+    if (parts.length === 0) return `${prefix} A4`;
+    return `${prefix} ${parts.join("/")}${sizes.hasLetter ? " (tarif A4)" : ""}`;
+  };
+
   const lines: QuoteLine[] = [];
   if (activeBwA4 > 0) {
+    const bwLabel = fmtNonF4Label("Cetak BW", bwNonF4Sizes);
     lines.push({
       label: convertAccidentalColorToBw && accA4Qty > 0
-        ? `Cetak BW A4 (termasuk ${accA4Qty * copies} hal. konversi)`
-        : "Cetak BW A4",
+        ? `${bwLabel} (termasuk ${accA4Qty * copies} hal. konversi)`
+        : bwLabel,
       qty: activeBwA4,
       unitPrice: bwA4Rate,
       subtotal: activeBwA4 * bwA4Rate,
@@ -714,7 +755,7 @@ export function calculatePrintQuote(
   }
   if (activeColorA4 > 0) {
     lines.push({
-      label: "Cetak Warna A4",
+      label: fmtNonF4Label("Cetak Warna", colorNonF4Sizes),
       qty: activeColorA4,
       unitPrice: colorA4Rate,
       subtotal: activeColorA4 * colorA4Rate,
@@ -786,9 +827,13 @@ export function checkConsumableStock(
     const item = bySku.get("KERTAS_A4");
     const available = item?.stockQty ?? 0;
     const threshold = item?.lowStockThreshold ?? 100;
+    const hasLetterPages =
+      inspection.pages.some((p) => p.paperSize === "LETTER") ||
+      inspection.paperSizes.includes("LETTER");
+    const baseName = item?.name ?? "Kertas HVS A4 80gsm";
     checks.push({
       sku: "KERTAS_A4",
-      name: item?.name ?? "Kertas HVS A4 80gsm",
+      name: hasLetterPages ? `${baseName} (termasuk hal. Letter)` : baseName,
       required: a4Required,
       available,
       unit: item?.unit ?? "lbr",
@@ -1265,7 +1310,7 @@ export async function commitOrderAndDispatch(
     for (const impacted of simulation.impactedOrders) {
       const targetOrder = otherApprovedOrders.find((o) => o.id === impacted.orderId);
       if (!targetOrder) continue;
-      const delayMsg = `Halo ${impacted.customerName}, mohon maaf pesanan ${impacted.orderCode} mengalami penyesuaian antrean karena ada pesanan prioritas. Estimasi selesai terbaru: ${formatWibTime(impacted.newEndAt)} (+${impacted.delayMinutes} menit dari jadwal awal). Mohon konfirmasi jika ada kendala waktu. Terima kasih!`;
+      const delayMsg = `Halo ${impacted.customerName}, mohon maaf pesanan ${impacted.orderCode} mengalami penyesuaian antrean karena ada pesanan prioritas. Estimasi selesai terbaru: ${formatWibTime(impacted.newEndAt)} (+${impacted.delayMinutes} menit melewati deadline ${formatWibTime(impacted.deadlineAt)}). Mohon konfirmasi jika ada kendala waktu. Terima kasih!`;
       statements.push({
         sql: `INSERT INTO wa_notifications (id, workspace_id, order_id, recipient_name, recipient_phone, message_body, webhook_status, sent_at) VALUES (?, ?, ?, ?, ?, ?, 'SIMULATED_SENT', ?)`,
         params: [

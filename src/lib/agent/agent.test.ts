@@ -2075,7 +2075,8 @@ test("v5.0 Batch A (SEC-C1, H1, H2, H5, M1, M2, M4, L1), R2-03 (/cancel & preemp
     { expectedQueueVersion: caughtConflict.payload.currentQueueVersion },
   );
   assert.ok(retriedHold.order.risks.some((r) => r.code === "STOCK_INSUFFICIENT"));
-  assert.ok(retriedHold.waNotification.messageBody.includes("Stok"));
+  assert.ok(retriedHold.waNotification.messageBody.includes("ketersediaan bahan sedang kami pastikan"));
+  assert.ok(!/tersedia\s+\d+/i.test(retriedHold.waNotification.messageBody));
   assert.equal(retriedHold.order.quoteFinal, caughtConflict.payload.refreshed.quote.standardTotal);
 
   // R2-03: POST /api/orders/[id]/cancel transitions HELD -> REJECTED, blocks APPROVED with 409
@@ -2287,4 +2288,181 @@ test("v5.0 Batch A (SEC-C1, H1, H2, H5, M1, M2, M4, L1), R2-03 (/cancel & preemp
   );
   assert.equal(invHeld.order.quoteFinal, invHeld.order.quoteStandard);
   assert.equal(invHeld.order.savingsAmount, 0);
+});
+
+test("v6.0 regressions: R3-P0-05 job locks, R3-P1-01 A4/Letter quote labels, R3-P1-04 STEPLES batch, R3-P1-06 note directives", async () => {
+  const { NextRequest } = await import("next/server");
+  const { PATCH: patchJob } = await import("@/app/api/machine-jobs/[id]/route");
+  const { PATCH: patchInventory } = await import("@/app/api/inventory/route");
+  const { ensureWorkspaceSeeded } = await import("@/db/queries");
+  const { computeLiveQuote } = await import("../format");
+  const { runAuditAgent, approveOrder } = await import("./runner");
+
+  // R3-P1-01: clean A4 quote label and Letter label clarity
+  const a4OnlyQuote = computeLiveQuote(
+    makeInspection([makePage({ pageNumber: 1, paperSize: "A4", colorType: "BW" })]),
+    PRICING_RULES,
+    "NONE",
+    false,
+    false,
+  );
+  assert.equal(a4OnlyQuote.lines[0]?.label, "Cetak BW A4");
+
+  const withLetterQuote = computeLiveQuote(
+    makeInspection([
+      makePage({ pageNumber: 1, paperSize: "A4", colorType: "BW" }),
+      makePage({ pageNumber: 2, paperSize: "LETTER", colorType: "BW" }),
+    ]),
+    PRICING_RULES,
+    "NONE",
+    false,
+    false,
+  );
+  assert.equal(withLetterQuote.lines[0]?.label, "Cetak BW A4/Letter (tarif A4)");
+
+  // R3-P1-04: STEPLES batch duration 50 copies = 20 min (not 100)
+  const steples50 = simulateMachineSchedule({
+    inspection: makeInspection([makePage({ pageNumber: 1, colorType: "BW" })]),
+    bindingType: "STEPLES",
+    isRush: false,
+    copies: 50,
+    existingJobs: [],
+    existingOrders: [],
+    now: new Date("2026-12-30T04:00:00.000Z"),
+    newOrderDeadlineAt: "2026-12-30T08:00:00.000Z",
+  });
+  const bindPlan = steples50.regularPlan.find((p) => p.machineType === "BINDING_STATION");
+  assert.equal(bindPlan?.estimatedMinutes, 20);
+
+  // R3-P1-06: spiral plastik does NOT map to SPIRAL and all 5 directives flagged
+  const r3Note = parseCustomerNote(
+    "spiral plastik, faktur pajak, amplop soal, transfer bendahara, lusa pagi",
+    { bindingType: "NONE", coverColor: "NONE", isRush: false, deadlineMinutesFromNow: 60 },
+  );
+  assert.equal(r3Note.bindingType, "NONE");
+  const uText = (r3Note.unsupportedDirectives ?? []).join(" | ").toLowerCase();
+  for (const needle of [
+    "spiral plastik",
+    "faktur pajak",
+    "amplop soal",
+    "transfer bendahara",
+    "lusa pagi",
+  ]) {
+    assert.ok(uText.includes(needle), `Missing unsupported directive: ${needle} in ${uText}`);
+  }
+
+  // R3-P0-05: 1 active IN_PROGRESS job per machine + BINDING_STATION print dependency
+  const ws = `test-v6-${Date.now()}`;
+  await ensureWorkspaceSeeded(ws);
+  await patchInventory(
+    new NextRequest("http://localhost/api/inventory", {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ sku: "KERTAS_A4", stockQty: 500 }),
+    }),
+  );
+
+  const a1 = await runAuditAgent(
+    {
+      inspection: makeInspection([
+        makePage({ pageNumber: 1, paperSize: "A4", colorType: "BW" }),
+        makePage({ pageNumber: 2, paperSize: "A4", colorType: "FULL_COLOR", colorRatio: 0.25 }),
+      ]),
+      customerName: "Order Satu",
+      customerPhone: "0812-0000-0301",
+      bindingType: "LAKBAN",
+      coverColor: "NONE",
+      isRush: false,
+      deadlineMinutesFromNow: 120,
+    },
+    ws,
+  );
+  const app1 = await approveOrder(
+    a1.order.id,
+    { convertAccidentalColorToBw: false, autoScaleNarrowMargin: false, splitPaperTrays: false, rushDecision: null },
+    { workspaceId: ws, expectedQueueVersion: a1.queueVersion },
+  );
+  const a2 = await runAuditAgent(
+    {
+      inspection: makeInspection([makePage({ pageNumber: 1, paperSize: "A4", colorType: "BW" })]),
+      customerName: "Order Dua",
+      customerPhone: "0812-0000-0302",
+      bindingType: "NONE",
+      coverColor: "NONE",
+      isRush: false,
+      deadlineMinutesFromNow: 120,
+    },
+    ws,
+  );
+  const app2 = await approveOrder(
+    a2.order.id,
+    { convertAccidentalColorToBw: false, autoScaleNarrowMargin: false, splitPaperTrays: false, rushDecision: null },
+    { workspaceId: ws, expectedQueueVersion: a2.queueVersion },
+  );
+
+  const bw1 = app1.order.machineJobs.find((j) => j.machineType === "BW_PRINTER")!;
+  const col1 = app1.order.machineJobs.find((j) => j.machineType === "COLOR_PRINTER")!;
+  const bind1 = app1.order.machineJobs.find((j) => j.machineType === "BINDING_STATION")!;
+  const bw2 = app2.order.machineJobs.find((j) => j.machineType === "BW_PRINTER")!;
+
+  const startBw1 = await patchJob(
+    new NextRequest(`http://localhost/api/machine-jobs/${bw1.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ status: "IN_PROGRESS" }),
+    }),
+    { params: Promise.resolve({ id: bw1.id }) },
+  );
+  assert.equal(startBw1.status, 200);
+
+  // Second BW job while bw1 is IN_PROGRESS -> 409
+  const startBw2Conflict = await patchJob(
+    new NextRequest(`http://localhost/api/machine-jobs/${bw2.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ status: "IN_PROGRESS" }),
+    }),
+    { params: Promise.resolve({ id: bw2.id }) },
+  );
+  assert.equal(startBw2Conflict.status, 409);
+
+  // Binding before BW & Color COMPLETED -> 409
+  const startBindEarly = await patchJob(
+    new NextRequest(`http://localhost/api/machine-jobs/${bind1.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ status: "IN_PROGRESS" }),
+    }),
+    { params: Promise.resolve({ id: bind1.id }) },
+  );
+  assert.equal(startBindEarly.status, 409);
+
+  // Finish BW & Color -> Binding succeeds 200
+  const doneBw1 = await patchJob(
+    new NextRequest(`http://localhost/api/machine-jobs/${bw1.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ status: "COMPLETED" }),
+    }),
+    { params: Promise.resolve({ id: bw1.id }) },
+  );
+  assert.equal(doneBw1.status, 200);
+  const doneCol1 = await patchJob(
+    new NextRequest(`http://localhost/api/machine-jobs/${col1.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ status: "COMPLETED" }),
+    }),
+    { params: Promise.resolve({ id: col1.id }) },
+  );
+  assert.equal(doneCol1.status, 200);
+  const startBindOk = await patchJob(
+    new NextRequest(`http://localhost/api/machine-jobs/${bind1.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({ status: "IN_PROGRESS" }),
+    }),
+    { params: Promise.resolve({ id: bind1.id }) },
+  );
+  assert.equal(startBindOk.status, 200);
 });

@@ -242,7 +242,11 @@ function buildNewOrderSubJobs(
     bindDeps.push("COLOR_PRINTER");
   }
 
-  const bindDuration = (BINDING_DURATION_MINUTES[bindingType] ?? 0) * safeCopies;
+  // R3-P1-04: Batch stapling scales sub-linearly (~0.4 min/copy, min 2 min) instead of 2 min/copy.
+  const bindDuration =
+    bindingType === "STEPLES"
+      ? Math.max(2, Math.ceil(safeCopies * 0.4))
+      : (BINDING_DURATION_MINUTES[bindingType] ?? 0) * safeCopies;
 
   if (bindDuration > 0) {
     // Do not leak bwStartMs when bwCount === 0 (or colorStartMs when colorCount === 0).

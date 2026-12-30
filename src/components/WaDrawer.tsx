@@ -27,11 +27,17 @@ interface WaDrawerProps {
 
 export function WaDrawer({ notification, onClose }: WaDrawerProps) {
   const drawerRef = useRef<HTMLDivElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const [copied, setCopied] = useState(false);
   useDialogFocus(notification !== null, drawerRef, onClose);
 
   useEffect(() => {
     setCopied(false);
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
   }, [notification?.id]);
 
   if (!notification) return null;
@@ -42,6 +48,11 @@ export function WaDrawer({ notification, onClose }: WaDrawerProps) {
     : null;
 
   const handleCopy = async () => {
+    setCopied(true);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => setCopied(false), 2000);
     try {
       await navigator.clipboard.writeText(notification.messageBody);
     } catch {
@@ -55,8 +66,6 @@ export function WaDrawer({ notification, onClose }: WaDrawerProps) {
       document.execCommand("copy");
       document.body.removeChild(textarea);
     }
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 2000);
   };
 
   return (
@@ -132,10 +141,16 @@ export function WaDrawer({ notification, onClose }: WaDrawerProps) {
           )}
           <div className="flex items-center justify-between gap-2">
             <span className="text-[var(--color-muted-foreground)]">Status pengiriman</span>
-            <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-success-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-success-ink)]">
-              <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
-              {webhookStatusLabel(notification.webhookStatus)}
-            </span>
+            {waDigits ? (
+              <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-success-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-success-ink)]">
+                <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
+                {webhookStatusLabel(notification.webhookStatus)}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-muted)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-secondary)]">
+                Draft lokal (tanpa nomor WA)
+              </span>
+            )}
           </div>
           <div className="flex items-center justify-between gap-2">
             <span className="text-[var(--color-muted-foreground)]">Waktu kirim</span>

@@ -365,7 +365,9 @@ export async function runAuditAgent(
   const geminiResult = trimmedNote
     ? await parseNoteWithGemini(trimmedNote)
     : { engineUsed: "deterministic" as const, noteHints: undefined, fallbackReason: undefined };
-  let engineUsed: "gemini" | "deterministic" = geminiResult.engineUsed;
+  const step1Engine: "gemini" | "deterministic" = geminiResult.engineUsed;
+  const step1FallbackReason = geminiResult.fallbackReason ?? null;
+  let engineUsed: "gemini" | "deterministic" = step1Engine;
   let fallbackReason = geminiResult.fallbackReason;
 
   // B-1: Form bindingType and coverColor stay authoritative; note/Gemini extractions are advisory hints only.
@@ -417,8 +419,10 @@ export async function runAuditAgent(
     {
       customerNote: input.customerNote ?? "",
       parsed,
-      engineUsed,
-      fallbackReason: fallbackReason ?? null,
+      engineUsed: step1Engine,
+      stepEngine: step1Engine,
+      fallbackReason: step1FallbackReason,
+      stepFallbackReason: step1FallbackReason,
     },
     Date.now() - t1,
   );
@@ -561,7 +565,11 @@ export async function runAuditAgent(
         : `Audit aman (${formatRupiah(quote.standardTotal)}). Menunggu persetujuan operator sebelum menerbitkan tiket mesin.`;
 
   const tHitl = Date.now();
-  if (engineUsed === "gemini" && trimmedNote.length > 0) {
+  let step7Engine: "gemini" | "deterministic" = "deterministic";
+  let step7FallbackReason: string | null = null;
+  const skippedGeminiAfterStep1Fallback = Boolean(step1FallbackReason);
+  // R3-P0-04: Skip second Gemini call if Step 1 already timed out / 429 / 503.
+  if (step1Engine === "gemini" && !step1FallbackReason && trimmedNote.length > 0) {
     const summaryRes = await summarizeAuditWithGemini({
       orderCode,
       fileName: safeInspection.fileName,
@@ -573,12 +581,15 @@ export async function runAuditAgent(
       const cleaned = stripMarkdown(summaryRes.summary);
       if (validateGeminiSummaryAmounts(cleaned, quote)) {
         hitlSummary = cleaned;
+        step7Engine = "gemini";
       } else {
-        fallbackReason =
+        step7FallbackReason =
           "Nominal Rupiah ringkasan Gemini tidak cocok dengan kalkulasi deterministik";
+        fallbackReason = step7FallbackReason;
         engineUsed = "deterministic";
       }
     } else if (summaryRes.fallbackReason) {
+      step7FallbackReason = summaryRes.fallbackReason;
       fallbackReason = fallbackReason ?? summaryRes.fallbackReason;
       engineUsed = "deterministic";
     }
@@ -588,7 +599,14 @@ export async function runAuditAgent(
     "HITL_PAUSE",
     "hitl_approval_gate",
     hitlSummary,
-    { status: "AWAITING_APPROVAL", engineUsed, fallbackReason: fallbackReason ?? null },
+    {
+      status: "AWAITING_APPROVAL",
+      engineUsed,
+      stepEngine: step7Engine,
+      fallbackReason: step7FallbackReason ?? fallbackReason ?? null,
+      stepFallbackReason: step7FallbackReason,
+      skippedGeminiAfterStep1Fallback,
+    },
     Date.now() - tHitl,
   );
 
@@ -957,10 +975,21 @@ export async function holdOrder(
     liveSchedule,
     parsedNote,
   );
-  const riskTitles = liveRisks
-    .filter((r) => r.severity !== "OK")
-    .slice(0, 3)
-    .map((r) => r.title);
+  const riskTitles: string[] = [];
+  const seenRiskLabels = new Set<string>();
+  for (const r of liveRisks) {
+    if (r.severity === "OK") continue;
+    const label =
+      r.code === "STOCK_INSUFFICIENT" || r.code === "STOCK_LOW"
+        ? "ketersediaan bahan sedang kami pastikan"
+        : r.title;
+    if (!seenRiskLabels.has(label)) {
+      seenRiskLabels.add(label);
+      riskTitles.push(label);
+    }
+    if (riskTitles.length >= 3) break;
+  }
+  const hasCustomerNote = (orderRow.customerNote ?? "").trim().length > 0;
   const holdReason =
     reason?.trim() ||
     decisions?.overrideReason?.trim() ||
@@ -980,13 +1009,10 @@ export async function holdOrder(
   if (storedDecisions.autoScaleNarrowMargin) {
     extraParts.push("Auto-scale 94% direkomendasikan agar tepi jilid aman.");
   }
-  if ((parsedNote.unsupportedDirectives?.length ?? 0) > 0) {
+  if (hasCustomerNote && (parsedNote.unsupportedDirectives?.length ?? 0) > 0) {
     extraParts.push(
       `Catatan khusus perlu dicek manual: ${parsedNote.unsupportedDirectives!.join(", ")}.`,
     );
-  }
-  if (liveRisks.some((r) => r.code === "STOCK_LOW")) {
-    extraParts.push("Stok bahan menipis, mohon konfirmasi segera.");
   }
   const extraLine = extraParts.length > 0 ? ` ${extraParts.join(" ")}` : "";
   const messageBody = `Halo ${orderRow.customerName}, pesanan ${orderRow.orderCode} (${orderRow.fileName}, ${orderRow.pageCount} hal. x ${copies}) kami tahan sementara sebelum dicetak untuk ${holdReason}${riskLine}${extraLine} ${priceLine} Mohon balas pesan ini agar bisa segera kami proses. Terima kasih!`;
