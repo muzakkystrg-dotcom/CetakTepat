@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { formatTimeWib, machineLabel, orderStatusLabel } from "@/lib/format";
+import { isActiveMachineJob } from "@/lib/queue";
 import type { MachineJobRecord, MachineType, OrderWithDetails } from "@/lib/types";
 import { AlertTriangle, CheckCircle2, Clock, Layers, Play, Printer, Scissors } from "./Icons";
 
@@ -170,7 +171,7 @@ export function QueueBoard({
                 : col.type === "COLOR_PRINTER"
                   ? "Warna"
                   : "Jilid"}
-              : <strong className="font-semibold text-[var(--color-foreground)]">{grouped[col.type].filter((job) => job.status !== "COMPLETED").length}</strong>
+              : <strong className="font-semibold text-[var(--color-foreground)]">{grouped[col.type].filter(isActiveMachineJob).length}</strong>
             </span>
           ))}
 
@@ -352,7 +353,7 @@ export function QueueBoard({
                   </div>
                 </div>
                 <span className="shrink-0 rounded-[var(--radius-sm)] bg-[var(--color-muted)] px-2 py-0.5 text-xs font-semibold text-[var(--color-foreground)] tabular-nums">
-                  {jobs.length} job
+                  {jobs.filter(isActiveMachineJob).length} job
                 </span>
               </div>
 

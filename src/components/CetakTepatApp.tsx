@@ -10,6 +10,7 @@ import {
   printModeLabel,
   stripThumbnails,
 } from "@/lib/format";
+import { isActiveMachineJob } from "@/lib/queue";
 import type {
   DashboardState,
   DemoScenarioMeta,
@@ -1020,6 +1021,13 @@ export function CetakTepatApp() {
     }, 80);
   }, []);
 
+  useEffect(() => {
+    if (!printingOrder) return;
+    const clear = () => setPrintingOrder(null);
+    window.addEventListener("afterprint", clear, { once: true });
+    return () => window.removeEventListener("afterprint", clear);
+  }, [printingOrder]);
+
   const handleSelectOrder = useCallback(
     (orderId: string) => {
       const target = dashboard?.orders.find((o) => o.id === orderId);
@@ -1164,7 +1172,7 @@ export function CetakTepatApp() {
   ]);
 
   const activeJobCount =
-    dashboard?.machineJobs.filter((j) => j.status === "QUEUED" || j.status === "IN_PROGRESS").length ?? 0;
+    dashboard?.machineJobs.filter(isActiveMachineJob).length ?? 0;
 
   const politeToast =
     !anyOverlayOpen && toast && toast.kind !== "error" ? toast : null;
@@ -1178,7 +1186,7 @@ export function CetakTepatApp() {
         hasMobileActionDock
           ? "pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] lg:pb-0"
           : ""
-      }`}
+      }${printingOrder ? " print-receipt-active" : ""}`}
     >
       <Topbar
         activeTab={activeTab}
@@ -1304,6 +1312,7 @@ export function CetakTepatApp() {
                 activeMeta={activeMeta}
                 inventory={dashboard.inventory}
                 machineJobs={dashboard.machineJobs}
+                serverTime={dashboard.serverTime}
                 pricingRules={dashboard.pricingRules}
                 engineMode={dashboard.engineMode}
                 form={form}

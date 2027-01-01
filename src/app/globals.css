@@ -94,6 +94,8 @@ html { scroll-padding-top: 7rem; scrollbar-gutter: stable; }
 @media print {
   header, footer, nav, [role="dialog"], [role="status"], [role="alert"], .no-print { display: none !important; }
   body { background: white !important; color: black !important; }
+  .print-receipt-active > *:not(.print-receipt-only) { display: none !important; }
+  .print-receipt-active { min-height: 0 !important; padding-bottom: 0 !important; background: white !important; }
   .print-receipt-only {
     display: block !important;
     position: static !important;

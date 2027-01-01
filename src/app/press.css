@@ -23,6 +23,13 @@
 .press-bar nav button, .press-reset { font-size: .75rem; font-weight: 600; color: #d8d7cf; }
 .press-bar nav button { flex: auto; align-self: stretch; box-shadow: inset 0 -3px transparent; }
 .press-bar nav button[aria-current] { color: white; box-shadow: inset 0 -3px var(--spot); }
+@media (forced-colors: active) {
+  .press-bar nav button[aria-current] {
+    border-bottom: 3px solid Highlight;
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+}
 .press-bar button:hover { color: #ffad79; }
 .press-count { color: white; padding: .0625rem .375rem; background: #484741; border-radius: 4px; font-size: .7rem; }
 .press-bar nav svg { display: none; }
@@ -32,10 +39,16 @@
 .press-heading h1 { font-size: clamp(1.65rem, 3vw, 2.25rem); line-height: 1.12; letter-spacing: -.055em; font-weight: 700; }
 .press-heading p { color: var(--color-muted-foreground); margin-top: .5rem; font-size: .875rem; }
 .press-flow { gap: .5rem 1rem; padding-block: 1rem; }
-.press-steps { display: flex; align-items: center; font-size: .75rem; gap: .5rem; color: var(--color-muted-foreground); }
-.press-steps li { display: flex; align-items: center; gap: .4rem; font-weight: 600; }
-.press-steps li + li::before { content: ''; width: clamp(.5rem, 2.5vw, 2rem); height: 1px; background: var(--color-input-border); margin-right: .25rem; }
-.press-steps b { display: grid; place-items: center; width: 1.375rem; height: 1.375rem; border: 1px solid var(--color-input-border); border-radius: 50%; font-size: .7rem; }
+.press-steps { display: flex; align-items: center; flex-wrap: wrap; font-size: .75rem; gap: .25rem .5rem; color: var(--color-muted-foreground); min-width: 0; }
+.press-steps li { display: flex; align-items: center; gap: .4rem; font-weight: 600; min-width: 0; }
+.press-steps li + li::before { content: ''; width: clamp(.5rem, 2.5vw, 2rem); height: 1px; background: var(--color-input-border); margin-right: .25rem; flex: none; }
+.press-steps b { display: grid; place-items: center; flex: none; width: 1.375rem; height: 1.375rem; border: 1px solid var(--color-input-border); border-radius: 50%; font-size: .7rem; }
+.press-steps li > span { min-width: 0; overflow-wrap: anywhere; }
+.press-visually-hidden {
+  position: absolute !important; width: 1px !important; height: 1px !important; padding: 0 !important;
+  margin: -1px !important; overflow: hidden !important; clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important; border: 0 !important;
+}
 .press-steps [aria-current] { color: var(--color-foreground); font-weight: 700; }
 .press-steps [aria-current] b { background: var(--spot); border-color: var(--spot); }
 .press-steps .step-done b { background: var(--color-success); color: white; border-color: transparent; }
@@ -114,10 +127,17 @@
 [role=dialog] h2 { letter-spacing: -.025em; }
 [role=dialog] [aria-label^="Tutup"] { min-width: 44px; min-height: 44px; }
 @media (max-width: 639px) {
-  .press-steps li:not([aria-current]) span { display: none; }
-  .press-flow:has(button) .press-steps li:not([aria-current]) { display: none; }
+  /* Keep every step name in the accessibility tree; hide only the smaller
+     non-current labels visually, and only while a trace button shares the row. */
+  .press-flow:has(button) .press-steps li:not([aria-current]) > span {
+    position: absolute !important; width: 1px !important; height: 1px !important;
+    padding: 0 !important; margin: -1px !important; overflow: hidden !important;
+    clip: rect(0, 0, 0, 0) !important; white-space: nowrap !important; border: 0 !important;
+  }
   .press-flow:has(button) .press-steps li::before { display: none; }
   .press-steps li + li::before { margin-right: 0; }
+  .press-steps { font-size: .6875rem; gap: .25rem; }
+  .press-steps li { gap: .3rem; }
   .press-load button { width: 100%; }
   .press-samples button { flex: auto; }
   .press-presets button { min-height: 44px; font-size: .75rem; }

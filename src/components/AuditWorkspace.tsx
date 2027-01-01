@@ -43,6 +43,7 @@ import type {
   WaNotificationRecord,
 } from "@/lib/types";
 import { AgentTraceDrawer } from "./AgentTraceDrawer";
+import { summarizeActiveQueue } from "@/lib/queue";
 import { PrintProof } from "./PrintProof";
 import {
   AlertTriangle,
@@ -118,6 +119,7 @@ interface AuditWorkspaceProps {
   activeMeta: AuditRuntimeMeta | null;
   inventory: InventoryItemRecord[];
   machineJobs: MachineJobRecord[];
+  serverTime?: string | null;
   pricingRules: PricingRuleRecord[];
   engineMode: "gemini" | "deterministic";
   form: AuditFormState;
@@ -298,6 +300,7 @@ export function AuditWorkspace({
   activeMeta,
   inventory,
   machineJobs,
+  serverTime = null,
   pricingRules,
   engineMode,
   form,
@@ -695,29 +698,10 @@ export function AuditWorkspace({
       displayRisks.every((r) => r.severity === "OK"),
   );
 
-  const liveQueueSummary = useMemo(() => {
-    const active = machineJobs.filter(
-      (j) => j.status === "QUEUED" || j.status === "IN_PROGRESS",
-    );
-    let bwCount = 0;
-    let colorCount = 0;
-    let bwMins = 0;
-    let colorMins = 0;
-    let bindingMins = 0;
-    for (const job of active) {
-      if (job.machineType === "BW_PRINTER") {
-        bwCount++;
-        bwMins += job.estimatedMinutes;
-      } else if (job.machineType === "COLOR_PRINTER") {
-        colorCount++;
-        colorMins += job.estimatedMinutes;
-      } else {
-        bindingMins += job.estimatedMinutes;
-      }
-    }
-    const estMinutes = Math.max(bwMins, colorMins) || bindingMins;
-    return { total: active.length, bwCount, colorCount, estMinutes };
-  }, [machineJobs]);
+  const liveQueueSummary = useMemo(
+    () => summarizeActiveQueue(machineJobs, serverTime),
+    [machineJobs, serverTime],
+  );
 
   const flaggedPagesList = useMemo(() => {
     if (!displayInspection) return [];
@@ -987,7 +971,7 @@ export function AuditWorkspace({
         type="file"
         accept=".pdf,application/pdf"
         aria-label="Pilih file PDF"
-        aria-describedby={dragError ? "pdf-upload-error" : undefined}
+        aria-describedby={dragError ? "pdf-upload-error" : "pdf-limits"}
         className="hidden"
         onChange={(e) => {
           handleFileCheck(e.target.files?.[0]);
@@ -1059,12 +1043,13 @@ export function AuditWorkspace({
                       onClick={() => fileInputRef.current?.click()}>
                       <Upload size={18} aria-hidden="true" /> Pilih file PDF
                     </button>
-                    <p id="pdf-limits">
-                      <span className="hidden sm:inline">Atau seret PDF ke sini. </span>
-                      Maks. {MAX_UPLOAD_BYTES / 1024 / 1024} MB, {MAX_UPLOAD_PAGES} halaman.
-                    </p>
                   </>
                 )}
+
+                <p id="pdf-limits" className="mt-3 text-xs text-[var(--color-muted-foreground)]">
+                  <span className="hidden sm:inline">Atau seret PDF ke sini. </span>
+                  Maks. {MAX_UPLOAD_BYTES / 1024 / 1024} MB, {MAX_UPLOAD_PAGES} halaman.
+                </p>
 
                 {dragError && (
                   <p
@@ -1113,7 +1098,7 @@ export function AuditWorkspace({
                       <div className="min-w-0">
                         <div
                           title={activeInspection.fileName}
-                          className="truncate font-semibold text-[var(--color-foreground)]"
+                          className="font-semibold text-[var(--color-foreground)] [overflow-wrap:anywhere]"
                         >
                           {activeInspection.fileName}
                         </div>
@@ -1130,6 +1115,7 @@ export function AuditWorkspace({
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
+                      aria-describedby={dragError ? "pdf-upload-error" : "pdf-limits"}
                       className="min-h-[44px] shrink-0 rounded-[var(--radius-sm)] border border-[var(--color-input-border)] bg-[var(--color-background)] px-3 py-1 text-xs font-semibold text-[var(--color-secondary)] hover:bg-[var(--color-muted)] lg:min-h-[32px]"
                     >
                       Ganti
@@ -1148,11 +1134,11 @@ export function AuditWorkspace({
               <div className="press-load">
                 <button type="button" onClick={onJumpToQueue}>
                   <Printer size={18} aria-hidden="true" /> Antrean mesin
-                  <span>{liveQueueSummary.total ? `~${liveQueueSummary.estMinutes} menit` : "Kosong"}</span>
+                  <span>{liveQueueSummary.total ? `~${liveQueueSummary.etaMinutes} menit` : "Kosong"}</span>
                 </button>
                 <span>BW <strong>{liveQueueSummary.bwCount}</strong></span>
                 <span>Warna <strong>{liveQueueSummary.colorCount}</strong></span>
-                <span>Jilid <strong>{liveQueueSummary.total - liveQueueSummary.bwCount - liveQueueSummary.colorCount}</strong></span>
+                <span>Jilid <strong>{liveQueueSummary.bindingCount}</strong></span>
               </div>
             </section>
 
@@ -1523,18 +1509,20 @@ export function AuditWorkspace({
       ) : (
         <div className="press-width press-review space-y-4">
           <div className="press-order-ticket hidden lg:flex">
-            <div className="flex min-w-0 items-center gap-3">
+            <div className="flex min-w-0 flex-1 basis-64 items-start gap-3">
               <span className="mono shrink-0 rounded-[var(--radius-sm)] bg-[var(--color-primary-soft)] px-2 py-1 text-xs font-semibold text-[var(--color-primary)]">
                 {activeOrder.orderCode}
               </span>
               <h1
-                title={currentFileName}
-                className="truncate text-sm font-bold text-[var(--color-foreground)] tabular-nums"
+                title={`${currentFileName} · ${displayInspection?.pageCount ?? activeOrder.pageCount} hal. x ${effectiveCopies} (${printModeLabel(effectivePrintMode)}) · ${bindingLabel(effectiveBinding)}${coverSuffix}`}
+                className="min-w-0 flex-1 whitespace-normal text-sm font-bold text-[var(--color-foreground)] tabular-nums"
               >
-                {currentFileName} · {displayInspection?.pageCount ?? activeOrder.pageCount} hal. x{" "}
-                {effectiveCopies} ({printModeLabel(effectivePrintMode)}) ·{" "}
-                {bindingLabel(effectiveBinding)}
-                {coverSuffix}
+                <span className="block [overflow-wrap:anywhere]">{currentFileName}</span>
+                <span className="mt-0.5 block text-xs font-semibold text-[var(--color-secondary)] [overflow-wrap:anywhere]">
+                  {displayInspection?.pageCount ?? activeOrder.pageCount} hal. x {effectiveCopies} (
+                  {printModeLabel(effectivePrintMode)}) · {bindingLabel(effectiveBinding)}
+                  {coverSuffix}
+                </span>
               </h1>
               {effectiveIsRush &&
                 effectiveDecisions.rushDecision !== "REJECT_RUSH_TO_REGULAR" && (
@@ -1556,6 +1544,23 @@ export function AuditWorkspace({
                 Ganti dokumen
               </button>
             </div>
+          </div>
+
+          {/* Upload limits + error shared across review controls */}
+          <div className="space-y-2">
+            <p id="pdf-limits" className="text-xs text-[var(--color-muted-foreground)]">
+              Maks. {MAX_UPLOAD_BYTES / 1024 / 1024} MB, {MAX_UPLOAD_PAGES} halaman.
+            </p>
+            {dragError && (
+              <p
+                id="pdf-upload-error"
+                role="alert"
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--color-destructive-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--color-destructive-ink)]"
+              >
+                <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                {dragError}
+              </p>
+            )}
           </div>
 
           {/* Mobile 3-Segment View Switcher */}
@@ -1601,7 +1606,7 @@ export function AuditWorkspace({
                   </div>
                   <h2
                     title={currentFileName}
-                    className="mt-1.5 truncate text-sm font-bold text-[var(--color-foreground)]"
+                    className="mt-1.5 text-sm font-bold text-[var(--color-foreground)] [overflow-wrap:anywhere]"
                   >
                     {currentFileName}
                   </h2>
@@ -1627,6 +1632,7 @@ export function AuditWorkspace({
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   disabled={isBusyLoading}
+                  aria-describedby={dragError ? "pdf-upload-error" : "pdf-limits"}
                   className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-[var(--radius-md)] bg-[var(--color-primary)] px-3 py-2 text-xs font-semibold text-white"
                 >
                   <Upload aria-hidden="true" className="h-3.5 w-3.5" />
@@ -1792,7 +1798,7 @@ export function AuditWorkspace({
                     </div>
                     <p
                       title={currentFileName}
-                      className="mt-0.5 truncate text-xs font-medium text-[var(--color-foreground)]"
+                      className="mt-0.5 text-xs font-medium text-[var(--color-foreground)] [overflow-wrap:anywhere]"
                     >
                       {currentFileName}
                     </p>

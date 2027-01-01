@@ -36,7 +36,7 @@ export function Topbar({ activeTab, onTabChange, activeJobCount, isResetting, on
             </button>
           ))}
         </nav>
-        <button type="button" className="press-reset" onClick={onResetDemo} disabled={isResetting} aria-label="Reset Data Demo">
+        <button type="button" className="press-reset" onClick={onResetDemo} disabled={isResetting}>
           <RotateCcw size={15} aria-hidden="true" className={isResetting ? "animate-spin" : undefined} />
           {isResetting ? "Mereset..." : "Reset demo"}
         </button>
