@@ -1164,7 +1164,7 @@ export function CetakTepatApp() {
   ]);
 
   const activeJobCount =
-    dashboard?.machineJobs.filter((j) => j.status !== "CANCELLED").length ?? 0;
+    dashboard?.machineJobs.filter((j) => j.status === "QUEUED" || j.status === "IN_PROGRESS").length ?? 0;
 
   const politeToast =
     !anyOverlayOpen && toast && toast.kind !== "error" ? toast : null;
@@ -1367,8 +1367,8 @@ export function CetakTepatApp() {
         ) : null}
       </main>
 
-      <footer className="mt-6 border-t border-[var(--color-border)] bg-[var(--color-card)]">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 px-3 py-3 text-xs text-[var(--color-muted-foreground)] sm:px-5">
+      <footer className="press-width press-footer">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-muted-foreground)]">
           <span>
             <strong className="font-semibold text-[var(--color-foreground)]">CetakTepat</strong> · Inspeksi PDF lokal
           </span>

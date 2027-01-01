@@ -191,15 +191,11 @@ export function InventoryAndLogs({
   const priceErrorMessages = Object.values(priceErrors);
 
   return (
-    <div className="mx-auto max-w-[1440px] space-y-5 p-3 sm:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] px-3 py-3 sm:px-5 sm:py-4">
+    <div className="press-width press-stock">
+      <div className="press-heading">
         <div>
-          <h1 className="text-lg font-bold tracking-tight text-[var(--color-foreground)]">
-            Stok, tarif &amp; log WA
-          </h1>
-          <p className="mt-1 max-w-[65ch] text-xs text-[var(--color-muted-foreground)]">
-            Kelola stok bahan baku, tarif cetak otomatis, tiket kerja PDF, dan pratinjau pesan WhatsApp.
-          </p>
+          <h1>Stok, tarif &amp; WhatsApp</h1>
+          <p>Atur bahan dan harga cetak, atau buka riwayat untuk melihat tiket dan pesan.</p>
         </div>
 
         <div

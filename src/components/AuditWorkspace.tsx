@@ -6,6 +6,7 @@ import {
   DEMO_SCENARIOS,
   MARGIN_THRESHOLD_MM,
   MAX_UPLOAD_BYTES,
+  MAX_UPLOAD_PAGES,
 } from "@/lib/constants";
 import {
   bindingLabel,
@@ -42,6 +43,7 @@ import type {
   WaNotificationRecord,
 } from "@/lib/types";
 import { AgentTraceDrawer } from "./AgentTraceDrawer";
+import { PrintProof } from "./PrintProof";
 import {
   AlertTriangle,
   Check,
@@ -695,7 +697,7 @@ export function AuditWorkspace({
 
   const liveQueueSummary = useMemo(() => {
     const active = machineJobs.filter(
-      (j) => j.status !== "CANCELLED" && j.status !== "DONE",
+      (j) => j.status === "QUEUED" || j.status === "IN_PROGRESS",
     );
     let bwCount = 0;
     let colorCount = 0;
@@ -832,33 +834,19 @@ export function AuditWorkspace({
       : 3;
 
   const renderSampleChips = () => (
-    <div className="flex flex-wrap items-center gap-2">
-      <span className="text-xs font-medium text-[var(--color-muted-foreground)]">
-        Coba sampel:
-      </span>
-      {DEMO_SCENARIOS.map((scenario, idx) => {
-        const isLoadingThis = loadingScenarioId === scenario.id;
-        const isSelected = activeScenarioId === scenario.id;
-        const label = SAMPLE_CHIP_LABELS[idx] ?? scenario.shortTitle;
-        return (
-          <button
-            key={scenario.id}
-            type="button"
-            disabled={isBusyLoading}
-            onClick={() => onRunScenario(scenario)}
-            className={`inline-flex min-h-[44px] items-center gap-2 rounded-[var(--radius-sm)] border px-3 py-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 lg:min-h-[36px] ${
-              isSelected
-                ? "border-[var(--color-primary)] bg-[var(--color-primary-soft)] text-[var(--color-primary)]"
-                : "border-[var(--color-input-border)] bg-[var(--color-muted)] text-[var(--color-foreground)] hover:border-[var(--color-primary)] hover:bg-[var(--color-primary-soft)]"
-            }`}
-          >
-            {isLoadingThis && (
-              <RefreshCw aria-hidden="true" className="h-3 w-3 shrink-0 animate-spin" />
-            )}
-            <span>{isLoadingThis ? "Memuat..." : label}</span>
-          </button>
-        );
-      })}
+    <div className="press-samples">
+      <span>Coba sampel</span>
+      {DEMO_SCENARIOS.map((scenario, idx) => (
+        <button key={scenario.id} type="button" disabled={isBusyLoading}
+          aria-current={activeScenarioId === scenario.id ? "true" : undefined}
+          title={scenario.description} onClick={() => onRunScenario(scenario)}>
+          {loadingScenarioId === scenario.id ? (
+            <><RefreshCw size={15} aria-hidden="true" className="animate-spin" /> Memuat...</>
+          ) : (
+            <><FileText size={15} aria-hidden="true" /> {SAMPLE_CHIP_LABELS[idx] ?? scenario.shortTitle}</>
+          )}
+        </button>
+      ))}
     </div>
   );
 
@@ -1007,47 +995,16 @@ export function AuditWorkspace({
         }}
       />
 
-      {/* Workflow Progress Bar 3 Langkah */}
-      <div className="border-b border-[var(--color-border)] bg-[var(--color-card)]">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 px-3 py-2.5 sm:px-6">
-          <ol
-            aria-label="Langkah alur kerja"
-            className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-[13px]"
-          >
-            {[
-              { step: 1, label: "1. Pilih Dokumen" },
-              { step: 2, label: "2. Periksa & Putuskan" },
-              { step: 3, label: "3. Tiket & Antrean" },
-            ].map((item, idx) => {
-              const isDone = item.step < currentStep;
-              const isActive = item.step === currentStep;
-              return (
-                <li key={item.step} className="inline-flex items-center gap-2">
-                  <span
-                    className={`inline-flex items-center gap-1.5 ${
-                      isActive
-                        ? "font-semibold text-[var(--color-primary)]"
-                        : isDone
-                          ? "font-medium text-[var(--color-success-ink)]"
-                          : "font-medium text-[var(--color-muted-foreground)]"
-                    }`}
-                  >
-                    {isDone && (
-                      <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-                    )}
-                    <span>{item.label}</span>
-                  </span>
-                  {idx < 2 && (
-                    <span
-                      aria-hidden="true"
-                      className="text-[var(--color-border)] select-none"
-                    >
-                      /
-                    </span>
-                  )}
-                </li>
-              );
-            })}
+      <div className="press-width">
+        <div className="press-flow">
+          <ol className="press-steps" aria-label="Langkah alur kerja">
+            {["Pilih dokumen", "Periksa & putuskan", "Tiket & antrean"].map((label, idx) => (
+              <li key={label} aria-current={idx + 1 === currentStep ? "step" : undefined}
+                className={idx + 1 < currentStep ? "step-done" : undefined}>
+                <b className="mono">{idx + 1 < currentStep ? <Check size={14} aria-label="Selesai" /> : idx + 1}</b>
+                <span>{label}</span>
+              </li>
+            ))}
           </ol>
 
           {(traces.length > 0 || isAuditing) && (
@@ -1070,19 +1027,13 @@ export function AuditWorkspace({
         </div>
       </div>
 
-      {/* STATE AWAL: GUIDED LAUNCHPAD (65% / 35%) */}
       {!activeOrder ? (
-        <div className="mx-auto max-w-[1440px] p-3 sm:p-6">
-          <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
-            {/* Kartu Kiri (8 cols) */}
-            <section className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] p-5 sm:p-7 lg:col-span-8">
-              <div className="space-y-2">
-                <h1 className="text-xl font-bold tracking-tight text-[var(--color-foreground)] sm:text-2xl">
-                  Periksa file PDF sebelum dicetak
-                </h1>
-                <p className="max-w-[65ch] text-sm text-[var(--color-muted-foreground)]">
-                  Cek ukuran kertas, batas margin jilid, dan pemisahan warna sebelum masuk ke mesin.
-                </p>
+        <div className="press-width">
+          <div className="press-desk">
+            <section className="press-sheet">
+              <div>
+                <h1>Periksa PDF sebelum cetak</h1>
+                <p>Cek ukuran kertas, margin jilid, dan halaman berwarna.</p>
               </div>
 
               <div
@@ -1096,33 +1047,24 @@ export function AuditWorkspace({
                   setIsDragging(false);
                   handleFileCheck(e.dataTransfer.files?.[0]);
                 }}
-                className={`relative mt-6 overflow-hidden rounded-[var(--radius-lg)] border-2 border-dashed px-5 pt-10 pb-14 text-center transition-colors sm:pt-12 ${
-                  isDragging
-                    ? "border-[var(--color-primary)] bg-[var(--color-primary-soft)]"
-                    : "border-[var(--color-border)] bg-[var(--color-background)]"
-                }`}
+                className="press-drop"
+                data-dragging={isDragging}
+                aria-busy={isBusyLoading}
               >
-                <div className="mx-auto grid h-11 w-11 place-items-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] text-[var(--color-primary)]">
-                  <Upload aria-hidden="true" className="h-5 w-5" />
-                </div>
-
-                <p className="mt-4 text-sm font-semibold text-[var(--color-foreground)]">
-                  Ketuk atau seret file PDF ke sini
-                </p>
-                <p className="mt-1 text-xs text-[var(--color-muted-foreground)]">
-                  Atau{" "}
-                  <button
-                    type="button"
-                    disabled={isBusyLoading}
-                    aria-describedby={dragError ? "pdf-upload-error" : undefined}
-                    onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex min-h-[44px] items-center font-semibold text-[var(--color-primary)] underline underline-offset-2 transition-colors hover:text-[var(--color-primary-hover)] disabled:opacity-50 lg:min-h-[28px]"
-                  >
-                    <span className="sm:hidden">pilih file</span>
-                    <span className="hidden sm:inline">pilih file dari komputer</span>
-                  </button>{" "}
-                  (maks. 25 MB, hingga 150 halaman).
-                </p>
+                {!activeInspection && !isInspecting && (
+                  <>
+                    <PrintProof />
+                    <button className="pick-pdf" type="button" disabled={isBusyLoading}
+                      aria-describedby={dragError ? "pdf-upload-error" : "pdf-limits"}
+                      onClick={() => fileInputRef.current?.click()}>
+                      <Upload size={18} aria-hidden="true" /> Pilih file PDF
+                    </button>
+                    <p id="pdf-limits">
+                      <span className="hidden sm:inline">Atau seret PDF ke sini. </span>
+                      Maks. {MAX_UPLOAD_BYTES / 1024 / 1024} MB, {MAX_UPLOAD_PAGES} halaman.
+                    </p>
+                  </>
+                )}
 
                 {dragError && (
                   <p
@@ -1195,51 +1137,27 @@ export function AuditWorkspace({
                   </div>
                 )}
 
-                {/* Penggaris margin jilid 15 mm di tepi bawah dropzone */}
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-x-0 bottom-0 h-10 border-t border-[var(--color-border)] bg-[var(--color-card)]"
-                >
-                  <div
-                    className="absolute inset-y-0 left-0 bg-[var(--color-destructive-soft)]"
-                    style={{ width: "14%" }}
-                  />
-                  <div
-                    className="absolute inset-y-0 flex items-center"
-                    style={{
-                      left: "14%",
-                      borderLeft: "2px dashed var(--color-destructive)",
-                    }}
-                  >
-                    <span className="mono ml-2 whitespace-nowrap rounded-[var(--radius-sm)] bg-[var(--color-destructive)] px-2 py-0.5 text-[11px] font-semibold text-white">
-                      15 mm
-                    </span>
-                  </div>
-                  <div className="mono flex h-full items-end justify-between px-3 pb-1 text-[11px]">
-                    <span className="relative z-10 font-semibold text-[var(--color-destructive-ink)]">
-                      0 mm
-                    </span>
-                    <span className="relative z-10 font-medium text-[var(--color-muted-foreground)]">
-                      {Math.round(previewPageWidthMm)} mm
-                    </span>
-                  </div>
-                </div>
+                {activeInspection && !isInspecting && (
+                  <p className="inline-flex flex-wrap items-center justify-center gap-2">
+                    <Ruler aria-hidden="true" size={16} /> Lebar maks. {Math.round(previewPageWidthMm)} mm
+                    {bindingEnabled && ` · Margin aman jilid ${MARGIN_THRESHOLD_MM} mm`}
+                  </p>
+                )}
               </div>
-
-              <div className="mt-4">{renderSampleChips()}</div>
+              {renderSampleChips()}
+              <div className="press-load">
+                <button type="button" onClick={onJumpToQueue}>
+                  <Printer size={18} aria-hidden="true" /> Antrean mesin
+                  <span>{liveQueueSummary.total ? `~${liveQueueSummary.estMinutes} menit` : "Kosong"}</span>
+                </button>
+                <span>BW <strong>{liveQueueSummary.bwCount}</strong></span>
+                <span>Warna <strong>{liveQueueSummary.colorCount}</strong></span>
+                <span>Jilid <strong>{liveQueueSummary.total - liveQueueSummary.bwCount - liveQueueSummary.colorCount}</strong></span>
+              </div>
             </section>
 
-            {/* Kartu Kanan (4 cols): Pengaturan Cetak Inti */}
-            <section className="space-y-4 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] p-5 lg:col-span-4">
-              <div>
-                <h2 className="text-base font-bold text-[var(--color-foreground)]">
-                  Pengaturan cetak inti
-                </h2>
-                <p className="mt-1 max-w-[65ch] text-xs text-[var(--color-muted-foreground)]">
-                  Atur jilid, prioritas, dan target ambil sebelum pemeriksaan.
-                </p>
-              </div>
-
+            <section className="press-settings">
+              <h2><Layers size={20} aria-hidden="true" /> Pengaturan cetak</h2>
               <div className="space-y-4">
                 <div className={`grid grid-cols-1 gap-3 ${showCoverColor ? "sm:grid-cols-2" : ""}`}>
                   <label htmlFor="binding-type" className="block">
@@ -1346,7 +1264,8 @@ export function AuditWorkspace({
                       ).map((opt) => (
                         <button
                           key={opt.value}
-                          type="button"
+                                                    aria-pressed={form.printMode === opt.value}
+                                                    type="button"
                           onClick={() => onFormChange({ ...form, printMode: opt.value })}
                           className={`min-h-[44px] rounded-[var(--radius-sm)] px-2 text-xs font-semibold transition-colors sm:min-h-[32px] ${
                             form.printMode === opt.value
@@ -1475,15 +1394,16 @@ export function AuditWorkspace({
                       </span>
                     </div>
                   </label>
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {[
-                      { label: "30 mnt", mins: 30 },
+                  <div className="press-presets">
+                                      {[
+                                        { label: "30 mnt", mins: 30 },
                       { label: "60 mnt", mins: 60 },
                       { label: "3 jam", mins: 180 },
                       { label: "24 jam", mins: 1440 },
                     ].map((preset) => (
                       <button
                         key={preset.mins}
+                        aria-pressed={form.deadlineMinutesFromNow === preset.mins}
                         type="button"
                         onClick={() => {
                           setDeadlineDraft(String(preset.mins));
@@ -1578,33 +1498,12 @@ export function AuditWorkspace({
                   </div>
                 </details>
 
-                {/* Tray Status Antrean Hidup */}
-                <div className="rounded-[var(--radius-md)] bg-[var(--color-muted)] p-4 text-xs">
-                  <div className="flex items-center gap-2 font-semibold text-[var(--color-foreground)] tabular-nums">
-                    <Clock
-                      aria-hidden="true"
-                      className="h-3.5 w-3.5 shrink-0 text-[var(--color-primary)]"
-                    />
-                    {liveQueueSummary.total === 0 ? (
-                      <span>Antrean saat ini: Kosong (siap cetak)</span>
-                    ) : (
-                      <span>
-                        Antrean saat ini: ~{liveQueueSummary.estMinutes} menit
-                      </span>
-                    )}
-                  </div>
-                  <p className="mt-1 text-xs text-[var(--color-muted-foreground)] tabular-nums">
-                    Printer BW: {liveQueueSummary.bwCount} job · Printer Warna:{" "}
-                    {liveQueueSummary.colorCount} job
-                  </p>
-                </div>
-
                 <button
                   type="button"
                   onClick={onRunAudit}
                   disabled={!activeInspection || isBusyLoading}
                   title="Periksa dokumen (Ctrl/Cmd+Enter)"
-                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-[var(--radius-md)] bg-[var(--color-primary)] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-primary-hover)] disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[42px]"
+                  className="press-run"
                 >
                   {isAuditing && (
                     <RefreshCw aria-hidden="true" className="h-4 w-4 animate-spin" />
@@ -1622,10 +1521,8 @@ export function AuditWorkspace({
           </div>
         </div>
       ) : (
-        /* STATE AKTIF: SPLIT 2 KOLOM (55% / 45%) */
-        <div className="mx-auto max-w-[1440px] space-y-4 p-3 pb-6 sm:p-6">
-          {/* Desktop Context Header */}
-          <div className="hidden flex-wrap items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] px-5 py-4 lg:flex">
+        <div className="press-width press-review space-y-4">
+          <div className="press-order-ticket hidden lg:flex">
             <div className="flex min-w-0 items-center gap-3">
               <span className="mono shrink-0 rounded-[var(--radius-sm)] bg-[var(--color-primary-soft)] px-2 py-1 text-xs font-semibold text-[var(--color-primary)]">
                 {activeOrder.orderCode}
@@ -2321,7 +2218,7 @@ export function AuditWorkspace({
                   )}
 
                   {/* F-4: Sticky bottom summary + CTA tray for 1280x720 desktop */}
-                  <div className="space-y-3 rounded-[var(--radius-md)] bg-[var(--color-muted)] p-3.5 lg:sticky lg:bottom-0 lg:z-10 lg:border lg:border-[var(--color-border)] lg:bg-[var(--color-card)]">
+                  <div className="press-totals space-y-3 rounded-[var(--radius-md)] bg-[var(--color-muted)] p-3.5 lg:sticky lg:bottom-0 lg:z-10 lg:border lg:border-[var(--color-border)] lg:bg-[var(--color-card)]">
                     {currentEtaIso && (
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border)] pb-2 text-xs">
                         <span className="inline-flex items-center gap-1.5 text-[var(--color-secondary)]">

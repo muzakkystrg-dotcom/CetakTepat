@@ -152,15 +152,11 @@ export function QueueBoard({
   const awaitingOrders = orders.filter((o) => o.status === "AWAITING_APPROVAL");
 
   return (
-    <div className="mx-auto max-w-[1440px] space-y-5 p-3 sm:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] px-5 py-4">
+    <div className="press-width press-queue">
+      <div className="press-heading">
         <div>
-          <h1 className="text-lg font-bold tracking-tight text-[var(--color-foreground)]">
-            Antrean 3 mesin
-          </h1>
-          <p className="mt-1 max-w-[65ch] text-xs text-[var(--color-muted-foreground)]">
-            Penjadwalan berbasis dependensi: Meja Jilid mulai setelah tugas Printer BW dan Printer Warna selesai.
-          </p>
+          <h1>Antrean mesin</h1>
+          <p>Jilid bisa dimulai setelah semua halaman order selesai dicetak.</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -174,7 +170,7 @@ export function QueueBoard({
                 : col.type === "COLOR_PRINTER"
                   ? "Warna"
                   : "Jilid"}
-              : <strong className="font-semibold text-[var(--color-foreground)]">{grouped[col.type].length}</strong>
+              : <strong className="font-semibold text-[var(--color-foreground)]">{grouped[col.type].filter((job) => job.status !== "COMPLETED").length}</strong>
             </span>
           ))}
 
@@ -211,12 +207,12 @@ export function QueueBoard({
         </div>
       )}
 
-      <section className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)] p-5">
+      <section className="press-timeline">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
             <h2 className="flex items-center gap-2 text-sm font-bold text-[var(--color-foreground)]">
               <Clock aria-hidden="true" className="h-4 w-4 text-[var(--color-primary)]" />
-              Timeline antrean 2 jam mendatang (WIB)
+              Jadwal produksi (WIB)
             </h2>
             <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--color-muted-foreground)]">
               <span className="inline-flex items-center gap-1.5">
@@ -255,8 +251,9 @@ export function QueueBoard({
           </span>
         </div>
 
-        <div className="overflow-x-auto">
-          <div className="min-w-[660px] space-y-3">
+        <p className="mb-2 text-xs text-[var(--color-muted-foreground)] md:hidden">Geser jadwal untuk melihat jam berikutnya.</p>
+                <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Jadwal tiga mesin">
+                  <div className="min-w-[660px] space-y-3">
             <div className="grid grid-cols-[164px_1fr] items-center gap-3">
               <div />
               <div className="flex justify-between border-b border-[var(--color-border)] pb-1.5 text-[11px] font-medium text-[var(--color-muted-foreground)] tabular-nums">
@@ -335,14 +332,14 @@ export function QueueBoard({
         </div>
       </section>
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+      <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-3">
         {MACHINE_COLUMNS.map((col) => {
           const jobs = grouped[col.type];
           const Icon = col.Icon;
           return (
             <section
               key={col.type}
-              className="flex flex-col overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-card)]"
+              className="press-station"
             >
               <div className="flex items-start justify-between gap-2 border-b border-[var(--color-border)] bg-[var(--color-card)] px-4 py-3.5">
                 <div className="min-w-0">
@@ -394,7 +391,7 @@ export function QueueBoard({
                     return (
                       <div
                         key={job.id}
-                        className={`rounded-[var(--radius-md)] border p-3.5 transition-colors ${
+                        className={`press-job transition-colors ${
                           isCompleted
                             ? "border-[var(--color-border)] bg-[var(--color-background)]/60 opacity-65"
                             : job.isDelayed
@@ -427,7 +424,7 @@ export function QueueBoard({
                               )}
                               {isRunning && (
                                 <span className="inline-flex items-center rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-2 py-0.5 text-xs font-bold text-white">
-                                  Sedang Dicetak
+                                  {col.type === "BINDING_STATION" ? "Sedang dijilid" : "Sedang dicetak"}
                                 </span>
                               )}
                               {isCompleted && (
@@ -497,7 +494,7 @@ export function QueueBoard({
                                 className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-primary)] bg-[var(--color-card)] px-3 py-1.5 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary-soft)] disabled:cursor-not-allowed disabled:opacity-50 lg:min-h-[32px]"
                               >
                                 <Play aria-hidden="true" className="h-3.5 w-3.5" />
-                                {updatingJobId === job.id ? "..." : "Mulai Cetak"}
+                                {updatingJobId === job.id ? "..." : col.type === "BINDING_STATION" ? "Mulai jilid" : "Mulai cetak"}
                               </button>
                             )}
                             {job.status === "IN_PROGRESS" && (

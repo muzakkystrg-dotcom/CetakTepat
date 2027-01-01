@@ -1,14 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <rect width="64" height="64" rx="12" fill="#1D4ED8"/>
-  <text
-    x="50%"
-    y="54%"
-    text-anchor="middle"
-    dominant-baseline="middle"
-    fill="#FFFFFF"
-    font-family="'Plus Jakarta Sans', system-ui, -apple-system, sans-serif"
-    font-size="28"
-    font-weight="700"
-    letter-spacing="-1"
-  >CT</text>
+  <path d="M0 0h45l19 19v45H0Z" fill="#ff702c"/>
+  <path d="M45 0v19h19" fill="#201f1b" opacity=".18"/>
+  <text x="32" y="39" text-anchor="middle" fill="#201f1b" font-family="system-ui,sans-serif" font-size="25" font-weight="800" letter-spacing="-2">CT</text>
 </svg>
