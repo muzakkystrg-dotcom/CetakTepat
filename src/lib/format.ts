@@ -121,6 +121,9 @@ export function webhookStatusLabel(status: string): string {
   if (status === "SIMULATED_SENT" || status === "SENT_SIMULATED") {
     return "Terkirim (Simulasi)";
   }
+  if (status === "INVALID_PHONE") {
+    return "Nomor WA tidak valid";
+  }
   return status;
 }
 

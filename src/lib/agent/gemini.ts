@@ -51,7 +51,26 @@ export function validateGeminiSummaryAmounts(
     return Number.isFinite(value) && value > 0 && allowed.has(value);
   };
 
-  const prefixRegex = /(?<![a-zA-Z])(?:Rp\.?|IDR)\s*([\d.,]+)(?:\s*(ribu|rb|juta|jt|miliar))?\b/gi;
+  // Reject explicit negative currency expressions (ASCII or Unicode minus).
+  if (
+    /(?:(?<![a-zA-Z])(?:Rp\.?|IDR)\s*[:~]?\s*[-−–—]\s*\d|[-−–—]\s*(?:Rp\.?|IDR)\s*\d|(?<![a-zA-Z\d])[-−–—]\s*\d[\d.,]*\s*(?:(?:ribu|rb|juta|jt|miliar)\s*)?rupiah\b)/i.test(
+      summary,
+    )
+  ) {
+    return false;
+  }
+
+  // Every standalone Rp/Rp./IDR currency marker must be followed by a valid numeric payload (reject "Total Rp", "Total Rpabc", "Total IDRabc").
+  const currencyMarkerRegex = /(?<![a-zA-Z])(?:Rp\.?|IDR)(?=$|[\s:~a-zA-Z\d.,-])/gi;
+  for (const m of summary.matchAll(currencyMarkerRegex)) {
+    const start = (m.index ?? 0) + m[0].length;
+    const after = summary.slice(start);
+    if (!/^\s*[:~]?\s*\d/.test(after)) {
+      return false;
+    }
+  }
+
+  const prefixRegex = /(?<![a-zA-Z])(?:Rp\.?|IDR)\s*[:~]?\s*([\d.,]+)(?:\s*(ribu|rb|juta|jt|miliar))?\b/gi;
   for (const match of summary.matchAll(prefixRegex)) {
     if (!checkToken(match[1] ?? "", match[2])) return false;
   }

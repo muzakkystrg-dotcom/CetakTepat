@@ -17,7 +17,7 @@ import {
   waNotifications,
 } from "@/db/schema";
 import { BINDING_LABELS, DEFAULT_PRICING, MARGIN_THRESHOLD_MM } from "../constants";
-import { formatRupiah } from "../format";
+import { formatRupiah, normalizeWaMePhone } from "../format";
 import { classifyColorRatio, classifyPaperSize } from "../pdf/inspector";
 import { DEFAULT_WORKSPACE_ID } from "../workspace";
 import type {
@@ -128,7 +128,7 @@ function hasPrecedingNegation(text: string, matchIndex: number): boolean {
     before.lastIndexOf("\n"),
   );
   const clauseBefore = lastBreak >= 0 ? before.slice(lastBreak + 1) : before;
-  return /\b(?:tidak\s+usah|ga\s+usah|gak\s+usah|tidak|tak|jangan|bukan|tanpa|gak|ga|nggak|enggak)\s+(?:\w+\s+){0,2}$/i.test(
+  return /\b(?:tidak\s+usah|ga\s+usah|gak\s+usah|enggak\s+usah|tidak|tak|jangan|bukan|tanpa|gak|ga|nggak|enggak)\s+(?:\w+\s+){0,2}(?:di-?)?$/i.test(
     clauseBefore,
   );
 }
@@ -240,9 +240,17 @@ export function parseCustomerNote(
     }
   }
 
+  const explicitEcoNegated =
+    /\b(?:jangan|tidak|tak|bukan|tanpa|gak|ga|nggak|enggak)(?:\s+(?:usah|perlu|untuk|pernah))?\s+(?:di-?)?(?:ubah|konversi|jadiin|jadikan|buat|bikin)\b[^.;!?\n]{0,36}\b(?:bw|hitam[\s-]?putih)\b/i.test(
+      text,
+    ) ||
+    /\blink\s*biru\b[^.;!?\n]{0,24}\b(?:jangan|tidak|tak|bukan|tanpa|tetap\s+(?:cetak\s+)?warna)\b/i.test(
+      text,
+    );
   const preferEcoBw =
-    hasPositiveMatch(text, /\b(hemat|link\s*biru|bw\s*saja)\b/i) ||
-    hasPositiveMatch(text, /(konversi|ubah|jadiin|jadikan).{0,20}\b(bw|hitam[\s-]?putih)\b/i);
+    !explicitEcoNegated &&
+    (hasPositiveMatch(text, /\b(hemat|link\s*biru|bw\s*saja)\b/i) ||
+      hasPositiveMatch(text, /(konversi|ubah|jadiin|jadikan).{0,20}\b(bw|hitam[\s-]?putih)\b/i));
   if (preferEcoBw) {
     hints.push("Preferensi hemat: konversi link biru ke BW");
   }
@@ -1048,6 +1056,7 @@ export async function commitOrderAndDispatch(
     throw new AgentHttpError(
       409,
       `Order ${orderRow.orderCode} tidak dalam status menunggu persetujuan (status saat ini: ${orderRow.status}).`,
+      "ORDER_STATE_CONFLICT",
     );
   }
 
@@ -1292,7 +1301,7 @@ export async function commitOrderAndDispatch(
       ],
     },
     {
-      sql: `INSERT INTO wa_notifications (id, workspace_id, order_id, recipient_name, recipient_phone, message_body, webhook_status, sent_at) VALUES (?, ?, ?, ?, ?, ?, 'SIMULATED_SENT', ?)`,
+      sql: `INSERT INTO wa_notifications (id, workspace_id, order_id, recipient_name, recipient_phone, message_body, webhook_status, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       params: [
         createdWaId,
         workspaceId,
@@ -1300,6 +1309,7 @@ export async function commitOrderAndDispatch(
         orderRow.customerName,
         orderRow.customerPhone,
         messageBody,
+        normalizeWaMePhone(orderRow.customerPhone) ? "SIMULATED_SENT" : "INVALID_PHONE",
         nowIso,
       ],
     },
@@ -1312,7 +1322,7 @@ export async function commitOrderAndDispatch(
       if (!targetOrder) continue;
       const delayMsg = `Halo ${impacted.customerName}, mohon maaf pesanan ${impacted.orderCode} mengalami penyesuaian antrean karena ada pesanan prioritas. Estimasi selesai terbaru: ${formatWibTime(impacted.newEndAt)} (+${impacted.delayMinutes} menit melewati deadline ${formatWibTime(impacted.deadlineAt)}). Mohon konfirmasi jika ada kendala waktu. Terima kasih!`;
       statements.push({
-        sql: `INSERT INTO wa_notifications (id, workspace_id, order_id, recipient_name, recipient_phone, message_body, webhook_status, sent_at) VALUES (?, ?, ?, ?, ?, ?, 'SIMULATED_SENT', ?)`,
+        sql: `INSERT INTO wa_notifications (id, workspace_id, order_id, recipient_name, recipient_phone, message_body, webhook_status, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         params: [
           `wa-${randomUUID().slice(0, 8)}`,
           workspaceId,
@@ -1320,6 +1330,7 @@ export async function commitOrderAndDispatch(
           impacted.customerName,
           targetOrder.customerPhone,
           delayMsg,
+          normalizeWaMePhone(targetOrder.customerPhone) ? "SIMULATED_SENT" : "INVALID_PHONE",
           nowIso,
         ],
       });
@@ -1340,6 +1351,7 @@ export async function commitOrderAndDispatch(
       throw new AgentHttpError(
         409,
         "Order ini sudah diproses oleh keputusan operator sebelumnya.",
+        "ORDER_STATE_CONFLICT",
       );
     }
     if (isSqlConstraintError(err, "workspace_revisions")) {

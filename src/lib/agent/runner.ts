@@ -42,6 +42,7 @@ import type {
   WaNotificationRecord,
 } from "../types";
 import { DEFAULT_WORKSPACE_ID } from "../workspace";
+import { normalizeWaMePhone } from "../format";
 import { normalizePdfInspection } from "../pdf/inspector";
 import {
   parseNoteWithGemini,
@@ -147,6 +148,7 @@ async function buildConflictPayload(params: {
     throw new AgentHttpError(
       409,
       `Order ${orderRow.orderCode} tidak dalam status menunggu persetujuan (status saat ini: ${orderRow.status}).`,
+      "ORDER_STATE_CONFLICT",
     );
   }
 
@@ -755,6 +757,7 @@ export async function approveOrder(
     throw new AgentHttpError(
       409,
       `Order ${orderRow.orderCode} tidak dalam status menunggu persetujuan (status saat ini: ${orderRow.status}).`,
+      "ORDER_STATE_CONFLICT",
     );
   }
   if (orderRow.isRush && decisions.rushDecision == null) {
@@ -831,6 +834,7 @@ export async function holdOrder(
     throw new AgentHttpError(
       409,
       `Order ${orderRow.orderCode} tidak dalam status menunggu persetujuan (status saat ini: ${orderRow.status}).`,
+      "ORDER_STATE_CONFLICT",
     );
   }
 
@@ -1057,7 +1061,7 @@ export async function holdOrder(
       ],
     },
     {
-      sql: `INSERT INTO wa_notifications (id, workspace_id, order_id, recipient_name, recipient_phone, message_body, webhook_status, sent_at) VALUES (?, ?, ?, ?, ?, ?, 'SIMULATED_SENT', ?)`,
+      sql: `INSERT INTO wa_notifications (id, workspace_id, order_id, recipient_name, recipient_phone, message_body, webhook_status, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       params: [
         createdWaId,
         workspaceId,
@@ -1065,6 +1069,7 @@ export async function holdOrder(
         orderRow.customerName,
         orderRow.customerPhone,
         messageBody,
+        normalizeWaMePhone(orderRow.customerPhone) ? "SIMULATED_SENT" : "INVALID_PHONE",
         nowIso,
       ],
     },
@@ -1077,6 +1082,7 @@ export async function holdOrder(
       throw new AgentHttpError(
         409,
         "Order ini sudah diproses oleh keputusan operator sebelumnya.",
+        "ORDER_STATE_CONFLICT",
       );
     }
     if (isSqlConstraintError(err, "workspace_revisions")) {

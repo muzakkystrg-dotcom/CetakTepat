@@ -41,7 +41,7 @@ export async function POST(req: NextRequest) {
 
     if (
       parsed.data.deadlineAt &&
-      Date.parse(parsed.data.deadlineAt) < Date.now() - 5 * 60_000
+      Date.parse(parsed.data.deadlineAt) < Date.now() - 15_000
     ) {
       return applyCookie(
         NextResponse.json(

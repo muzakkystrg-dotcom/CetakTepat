@@ -1053,3 +1053,7 @@ test("R3-P0-02 & R3-P1-04: multi-tray ticket renders all BW sub-jobs and dynamic
   assert.ok(text.includes("Serah terima hasil cetak ke pelanggan"), "Expected no-binding handover checklist");
   assert.ok(!text.includes("Jilid & serah terima pelanggan"), "Binding checklist should be omitted");
 });
+
+test("H-3 blank-page fallback clamps leftMarginMm <= fallbackWidthMm on fractional A4 width", () => {
+  assert.ok(computeMinLeftMarginMm([], 209.998) <= 209.998);
+});

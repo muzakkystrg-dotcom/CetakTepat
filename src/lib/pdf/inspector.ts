@@ -445,7 +445,7 @@ export function computeMinLeftMarginMm(
   }
 
   if (!Number.isFinite(minXPt)) {
-    return roundTo(fallbackWidthMm, 2);
+    return Math.min(fallbackWidthMm, Math.max(0, roundTo(fallbackWidthMm, 2)));
   }
   return Math.min(fallbackWidthMm, Math.max(0, roundTo(ptToMm(minXPt), 2)));
 }

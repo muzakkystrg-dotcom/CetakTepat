@@ -52,7 +52,9 @@ export interface ScheduleWithReplan {
 const MS_PER_MIN = 60_000;
 
 function addMinutes(ms: number, minutes: number): number {
-  return ms + minutes * MS_PER_MIN;
+  const safeMs = Number.isFinite(ms) ? ms : 0;
+  const safeMin = Number.isFinite(minutes) && minutes >= 0 ? minutes : 0;
+  return safeMs + safeMin * MS_PER_MIN;
 }
 
 function toIso(ms: number): string {

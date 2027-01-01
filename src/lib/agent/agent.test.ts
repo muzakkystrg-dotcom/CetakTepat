@@ -2466,3 +2466,107 @@ test("v6.0 regressions: R3-P0-05 job locks, R3-P1-01 A4/Letter quote labels, R3-
   );
   assert.equal(startBindOk.status, 200);
 });
+
+test("Audit gap ports on v6.0 main: eco/directive negation, Gemini negative/empty tokens, scheduler NaN safety, 15s deadlineAt, ORDER_STATE_CONFLICT, and INVALID_PHONE", async () => {
+  const { runAuditAgent, approveOrder, holdOrder } = await import("./runner");
+  const { commitOrderAndDispatch, AgentHttpError } = await import("./tools");
+  const { computeScheduleWithReplan } = await import("./scheduler");
+  const { validateGeminiSummaryAmounts } = await import("./gemini");
+  const { webhookStatusLabel } = await import("../format");
+  const { POST: postAudit } = await import("@/app/api/agent/audit/route");
+  const { resetDemoDatabase } = await import("../../db/seed");
+  const { NextRequest } = await import("next/server");
+
+  // 1. Eco post-subject negation & di- prefix directive negation
+  const fb = { bindingType: "NONE" as const, coverColor: "NONE" as const, isRush: false, deadlineMinutesFromNow: 60 };
+  assert.equal(parseCustomerNote("Mohon hemat, tetapi jangan jadikan link biru hitam putih", fb).preferEcoBw, false);
+  assert.equal(parseCustomerNote("Link biru jangan diubah ke BW", fb).preferEcoBw, false);
+  assert.deepEqual(parseCustomerNote("jangan di-laminating", fb).unsupportedDirectives, []);
+
+  // 2. Gemini negative & empty/alpha currency tokens rejected while normal summaries pass
+  const q = {
+    standardTotal: 20_000,
+    ecoTotal: 15_000,
+    savingsAmount: 5_000,
+    bindingFee: 2_000,
+    rushFee: 5_000,
+    bwCount: 30,
+    colorCount: 6,
+    accidentalColorCount: 4,
+    lines: [],
+  };
+  for (const bad of ["Total Rp -15.000", "Total -Rp15.000", "Total -15.000 rupiah", "Total Rp", "Total IDR", "Total Rpabc", "Total IDRabc"]) {
+    assert.equal(validateGeminiSummaryAmounts(bad, q), false, bad);
+  }
+  for (const ok of [
+    "Order #CT-015 (skripsi.pdf, 36 hal.) total Rp20.000, atau Rp15.000 jika link biru ke BW.",
+    "Estimasi 14.30 WIB, 120 hal. (2.45 MB), berperan baik, total Rp20.000,00 atau IDR 15.000.",
+  ]) {
+    assert.equal(validateGeminiSummaryAmounts(ok, q), true, ok);
+  }
+
+  // 3. Scheduler does not throw RangeError on NaN estimatedMinutes
+  const now = new Date("2026-05-10T10:00:00Z");
+  const baseInsp = makeInspection([makePage({ pageNumber: 1 })]);
+  assert.doesNotThrow(() =>
+    computeScheduleWithReplan({
+      inspection: baseInsp,
+      bindingType: "LAKBAN",
+      isRush: true,
+      existingJobs: [{ id: "j-nan", orderId: "o-nan", machineType: "BINDING_STATION", pageRanges: "1", paperSize: "A4", estimatedMinutes: Number.NaN, startAt: "bad", endAt: "bad", status: "QUEUED", isDelayed: false }],
+      existingOrders: [{ id: "o-nan", orderCode: "#1", customerName: "x", deadlineAt: new Date(now.getTime() + 600_000).toISOString(), status: "APPROVED", createdAt: now.toISOString() }],
+      now,
+    }),
+  );
+
+  // 4. 15s past deadlineAt rejected, INVALID_PHONE WA status + label, and ORDER_STATE_CONFLICT on repeat 409s
+  assert.equal(webhookStatusLabel("INVALID_PHONE"), "Nomor WA tidak valid");
+  const ws = `ws-v6-gap-${Date.now()}`;
+  await resetDemoDatabase(ws);
+  const pastRes = await postAudit(
+    new NextRequest("http://localhost/api/agent/audit", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: `ct_workspace_id=${ws}` },
+      body: JSON.stringify({
+        inspection: baseInsp,
+        customerName: "Past",
+        customerPhone: "081234567890",
+        bindingType: "NONE",
+        coverColor: "NONE",
+        isRush: false,
+        deadlineAt: new Date(Date.now() - 30_000).toISOString(),
+      }),
+    }),
+  );
+  assert.equal(pastRes.status, 400);
+
+  const audited = await runAuditAgent(
+    {
+      inspection: baseInsp,
+      customerName: "Bad Phone",
+      customerPhone: "0812",
+      bindingType: "NONE",
+      coverColor: "NONE",
+      isRush: false,
+      deadlineMinutesFromNow: 90,
+      customerNote: "",
+    },
+    ws,
+  );
+  const held = await holdOrder(audited.order.id, "Konfirmasi", undefined, ws);
+  assert.equal(held.waNotification.webhookStatus, "INVALID_PHONE");
+
+  const dec = { convertAccidentalColorToBw: false, autoScaleNarrowMargin: false, splitPaperTrays: false, rushDecision: null };
+  await assert.rejects(
+    () => approveOrder(audited.order.id, dec, { workspaceId: ws }),
+    (err: unknown) => err instanceof AgentHttpError && err.status === 409 && err.code === "ORDER_STATE_CONFLICT",
+  );
+  await assert.rejects(
+    () => holdOrder(audited.order.id, "Again", undefined, ws),
+    (err: unknown) => err instanceof AgentHttpError && err.status === 409 && err.code === "ORDER_STATE_CONFLICT",
+  );
+  await assert.rejects(
+    () => commitOrderAndDispatch(audited.order.id, dec, ws),
+    (err: unknown) => err instanceof AgentHttpError && err.status === 409 && err.code === "ORDER_STATE_CONFLICT",
+  );
+});
