@@ -9,6 +9,7 @@ import type { AuditFormState } from "../../components/AuditWorkspace";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { InventoryAndLogs } from "../../components/InventoryAndLogs";
 import { Topbar } from "../../components/Topbar";
+import { WaDrawer } from "../../components/WaDrawer";
 import type {
   HitlDecisions,
   MachineJobRecord,
@@ -110,6 +111,10 @@ function makeOrder(overrides: Partial<OrderWithDetails> = {}): OrderWithDetails 
 function renderAudit(opts: {
   activeOrder?: OrderWithDetails | null;
   activeInspection?: PdfInspectionResult | null;
+  activeScenarioId?: string | null;
+  isInspecting?: boolean;
+  inspectProgress?: { done: number; total: number } | null;
+  isAuditing?: boolean;
 }): string {
   return renderToStaticMarkup(
     createElement(AuditWorkspace, {
@@ -125,11 +130,11 @@ function renderAudit(opts: {
       onFormChange: noop,
       decisions: DECISIONS,
       onDecisionsChange: noop,
-      isInspecting: false,
-      inspectProgress: null,
-      isAuditing: false,
+      isInspecting: opts.isInspecting ?? false,
+      inspectProgress: opts.inspectProgress ?? null,
+      isAuditing: opts.isAuditing ?? false,
       isCommitting: false,
-      activeScenarioId: null,
+      activeScenarioId: opts.activeScenarioId ?? null,
       loadingScenarioId: null,
       queueConflictMessage: null,
       isTraceDrawerOpen: false,
@@ -448,4 +453,234 @@ test("UX-07 and UX-09: switch role, unique Min labels, Terapkan button, pending 
   const waSrc = read("components/WaDrawer.tsx");
   assert.ok(waSrc.includes('role="status" aria-live="polite" className="sr-only"'));
   assert.ok(waSrc.includes("if (!ok) return;\n    setCopied(true);"));
+});
+
+test("Agentic Flow: 4A file-selected reveal, honest 2-phase loading, and dynamic demo badge", () => {
+  const empty = renderAudit({});
+  assert.ok(empty.includes("Mulai audit PDF pelanggan"));
+  assert.ok(!empty.includes("Pengaturan cetak"));
+  assert.ok(empty.includes("Yang dilakukan agen"));
+
+  const fileSelected = renderAudit({ activeInspection: INSPECTION });
+  assert.ok(fileSelected.includes("PDF pelanggan siap diperiksa"));
+  assert.ok(fileSelected.includes("Pengaturan cetak"));
+  assert.ok(fileSelected.includes("Jalankan pemeriksaan agen"));
+  assert.ok(fileSelected.includes("Pemeriksaan tidak mengubah stok atau antrean."));
+
+  const phase1 = renderAudit({
+    isInspecting: true,
+    inspectProgress: { done: 16, total: 36 },
+  });
+  assert.ok(phase1.includes("Memeriksa halaman 16 dari 36"));
+  assert.ok(phase1.includes("Memeriksa isi dan ukuran halaman"));
+  assert.ok(phase1.includes("Menunggu keputusan kasir"));
+
+  const phase2 = renderAudit({
+    activeInspection: INSPECTION,
+    isAuditing: true,
+  });
+  assert.ok(phase2.includes("PDF selesai diperiksa"));
+  assert.ok(
+    phase2.includes(
+      "Agen membaca catatan pelanggan, menghitung tarif, memeriksa stok, mensimulasikan jadwal, dan menilai risiko",
+    ),
+  );
+  assert.ok(phase2.includes("Lihat detail proses agen"));
+
+  const manualStep2 = renderAudit({
+    activeOrder: makeOrder({ id: "ord-manual-9", orderCode: "#CT-099", status: "AWAITING_APPROVAL" }),
+    activeInspection: INSPECTION,
+  });
+  assert.ok(manualStep2.includes("Agen selesai memeriksa PDF"));
+  assert.ok(!manualStep2.includes("Data demo"), "manual upload must not show Data demo badge");
+
+  const demoStep2 = renderAudit({
+    activeOrder: makeOrder({ id: "ord-ct-012", orderCode: "#CT-012", status: "AWAITING_APPROVAL" }),
+    activeInspection: INSPECTION,
+  });
+  assert.ok(demoStep2.includes("Data demo"), "seeded demo order shows Data demo badge in Step 2");
+
+  const scenarioStep2 = renderAudit({
+    activeOrder: makeOrder({ id: "ord-live-1", orderCode: "#CT-015", status: "AWAITING_APPROVAL" }),
+    activeInspection: INSPECTION,
+    activeScenarioId: "skenario-1",
+  });
+  assert.ok(scenarioStep2.includes("Data demo"), "active demo scenario shows Data demo badge in Step 2");
+});
+
+test("Agentic Flow: finding-attached HitlDecisions controls and read-only info cards", () => {
+  const html = renderAudit({
+    activeOrder: makeOrder({
+      status: "AWAITING_APPROVAL",
+      isRush: true,
+      risks: [
+        {
+          id: "r-margin",
+          severity: "CRITICAL",
+          code: "NARROW_LEFT_MARGIN",
+          title: "Margin kiri sempit",
+          detail: "Halaman 1 margin 9,2 mm.",
+        },
+        {
+          id: "r-eco",
+          severity: "WARNING",
+          code: "ACCIDENTAL_COLOR_SAVINGS",
+          title: "Link biru tipis",
+          detail: "2 halaman link biru.",
+        },
+        {
+          id: "r-mixed",
+          severity: "WARNING",
+          code: "MIXED_PAPER_SIZE",
+          title: "Ukuran campur",
+          detail: "A4 dan F4.",
+        },
+        {
+          id: "r-rush",
+          severity: "CRITICAL",
+          code: "RUSH_DEADLINE_CONFLICT",
+          title: "Konflik antrean kilat",
+          detail: "Menggeser deadline.",
+        },
+        {
+          id: "r-info",
+          severity: "INFO",
+          code: "FULL_COLOR_PAGES",
+          title: "Grafik warna penuh",
+          detail: "Halaman 3 dicetak warna.",
+        },
+      ],
+    }),
+    activeInspection: {
+      ...INSPECTION,
+      accidentalColorPages: 2,
+      marginRiskPages: [1],
+      hasMixedPaperSizes: true,
+      paperSizes: ["A4", "F4"],
+      pages: [
+        {
+          pageNumber: 1,
+          paperSize: "A4",
+          widthMm: 210,
+          heightMm: 297,
+          colorType: "ACCIDENTAL_COLOR",
+          colorRatio: 0.01,
+          leftMarginMm: 9.2,
+          marginRisk: true,
+        },
+        {
+          pageNumber: 2,
+          paperSize: "F4",
+          widthMm: 215,
+          heightMm: 330,
+          colorType: "ACCIDENTAL_COLOR",
+          colorRatio: 0.01,
+          leftMarginMm: 20,
+          marginRisk: false,
+        },
+      ],
+    },
+  });
+
+  const infoIdx = html.indexOf("Grafik warna penuh");
+  const infoSlice = html.slice(infoIdx, infoIdx + 260);
+  assert.ok(infoIdx > -1);
+  assert.ok(!infoSlice.includes("<input"), "read-only info card stays non-form");
+
+  assert.ok(html.indexOf("Margin kiri sempit") < html.indexOf('id="hitl-autoscale"'));
+  assert.ok(html.indexOf("Link biru tipis") < html.indexOf('id="hitl-convert-eco"'));
+  assert.ok(html.indexOf("Ukuran campur") < html.indexOf('id="hitl-split-trays"'));
+  assert.ok(html.indexOf("Konflik antrean kilat") < html.indexOf('id="rush-decision-ACCEPT_AND_PREEMPT"'));
+  assert.ok(html.includes('id="rush-decision-REJECT_RUSH_TO_REGULAR"'));
+  assert.ok(html.includes('id="rush-decision-HOLD_AND_WA"'));
+  assert.ok(html.includes("Keputusan kasir"));
+});
+
+test("Agentic Flow: honest WA status labels and immediate post-approve PDF download", () => {
+  const noPhoneHtml = renderAudit({
+    activeOrder: makeOrder({
+      status: "APPROVED",
+      orderCode: "#CT-015",
+      customerPhone: "",
+      waNotifications: [
+        {
+          id: "wa-1",
+          orderId: "o1",
+          orderCode: "#CT-015",
+          recipientName: "Pelanggan",
+          recipientPhone: "",
+          messageBody: "Halo, tiket siap.",
+          webhookStatus: "INVALID_PHONE",
+          sentAt: "2027-01-01T02:00:00.000Z",
+        },
+      ],
+    }),
+    activeInspection: INSPECTION,
+  });
+  assert.ok(noPhoneHtml.includes("Tiket #CT-015 berhasil dibuat"));
+  assert.ok(noPhoneHtml.includes("Unduh Tiket Kerja PDF"));
+  assert.ok(noPhoneHtml.includes("Draft WA siap, tanpa nomor WhatsApp"));
+  assert.ok(!noPhoneHtml.includes("https://wa.me/"), "Kirim WA hidden when phone is missing");
+
+  const validPhoneHtml = renderAudit({
+    activeOrder: makeOrder({
+      status: "APPROVED",
+      orderCode: "#CT-016",
+      customerPhone: "081234567890",
+      waNotifications: [
+        {
+          id: "wa-2",
+          orderId: "o1",
+          orderCode: "#CT-016",
+          recipientName: "Rina",
+          recipientPhone: "081234567890",
+          messageBody: "Halo Rina, tiket siap.",
+          webhookStatus: "SIMULATED_SENT",
+          sentAt: "2027-01-01T02:00:00.000Z",
+        },
+      ],
+    }),
+    activeInspection: INSPECTION,
+  });
+  assert.ok(validPhoneHtml.includes("https://wa.me/6281234567890"));
+  assert.ok(validPhoneHtml.includes("Siap dibuka lewat wa.me"));
+  assert.ok(validPhoneHtml.includes("Simulasi lokal"));
+  assert.ok(validPhoneHtml.includes("Salin pesan"));
+  assert.ok(validPhoneHtml.includes("Cetak Struk"));
+
+  const drawerValid = renderToStaticMarkup(
+    createElement(WaDrawer, {
+      notification: {
+        id: "wa-2",
+        orderId: "o1",
+        orderCode: "#CT-016",
+        recipientName: "Rina",
+        recipientPhone: "081234567890",
+        messageBody: "Halo Rina, tiket siap.",
+        webhookStatus: "SIMULATED_SENT",
+        sentAt: "2027-01-01T02:00:00.000Z",
+      },
+      onClose: noop,
+    }),
+  );
+  assert.ok(drawerValid.includes("Siap dibuka lewat wa.me"));
+  assert.ok(drawerValid.includes("Simulasi lokal"));
+  assert.ok(!drawerValid.includes("Terkirim (Simulasi)"));
+
+  const drawerEmpty = renderToStaticMarkup(
+    createElement(WaDrawer, {
+      notification: {
+        id: "wa-3",
+        orderId: "o1",
+        orderCode: "#CT-017",
+        recipientName: "Tamu",
+        recipientPhone: "",
+        messageBody: "Draft pesan.",
+        webhookStatus: "INVALID_PHONE",
+        sentAt: "2027-01-01T02:00:00.000Z",
+      },
+      onClose: noop,
+    }),
+  );
+  assert.ok(drawerEmpty.includes("Draft WA siap, tanpa nomor WhatsApp"));
 });

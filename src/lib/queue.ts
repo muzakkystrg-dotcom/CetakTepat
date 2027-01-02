@@ -1,4 +1,4 @@
-import type { MachineJobRecord } from "./types";
+import type { MachineJobRecord, OrderWithDetails } from "./types";
 
 const MS_PER_MINUTE = 60_000;
 
@@ -12,6 +12,22 @@ export function isActiveMachineJob(
   job: Pick<MachineJobRecord, "status"> | null | undefined,
 ): boolean {
   return Boolean(job && (job.status === "QUEUED" || job.status === "IN_PROGRESS"));
+}
+
+export function isSeedDemoOrder(
+  order: Pick<OrderWithDetails, "id" | "orderCode">,
+): boolean {
+  return /(?:^|[-:])ord-ct-01[2-4]$/.test(order.id) || /^#CT-01[2-4]$/.test(order.orderCode);
+}
+
+export function hasSeedDemoActiveJob(
+  jobs: readonly MachineJobRecord[],
+): boolean {
+  return jobs.some(
+    (job) =>
+      isActiveMachineJob(job) &&
+      isSeedDemoOrder({ id: job.orderId, orderCode: job.orderCode ?? "" }),
+  );
 }
 
 export interface ActiveQueueSummary {

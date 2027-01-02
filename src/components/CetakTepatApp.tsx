@@ -567,7 +567,7 @@ export function CetakTepatApp() {
         const inspection = await inspectBytes(bytes, file.name, file.size);
         showToast(
           "success",
-          `PDF ${file.name} berhasil dipindai (${inspection.pageCount} hal.). Klik "Periksa Dokumen".`,
+          `PDF ${file.name} berhasil dipindai (${inspection.pageCount} hal.). Klik "Jalankan pemeriksaan agen".`,
         );
       } catch (err) {
         showToast(

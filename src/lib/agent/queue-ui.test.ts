@@ -6,7 +6,7 @@ Object.assign(globalThis, { React });
 import { AuditWorkspace } from "../../components/AuditWorkspace";
 import type { AuditFormState } from "../../components/AuditWorkspace";
 import { QueueBoard } from "../../components/QueueBoard";
-import { isActiveMachineJob, summarizeActiveQueue } from "../queue";
+import { hasSeedDemoActiveJob, isActiveMachineJob, isSeedDemoOrder, summarizeActiveQueue } from "../queue";
 import { simulateMachineSchedule } from "./scheduler";
 import type {
   BindingType,
@@ -333,7 +333,25 @@ test("summarizeActiveQueue handles stale, invalid, and NaN-ish jobs without NaN 
   assert.ok(invalid.etaMinutes >= 1);
 });
 
-test("completed BW job renders zero active counts but keeps its completed card/history", () => {
+test("isSeedDemoOrder and hasSeedDemoActiveJob match only seeded orders", () => {
+  assert.equal(isSeedDemoOrder({ id: "ord-ct-012", orderCode: "#CT-012" }), true);
+  assert.equal(isSeedDemoOrder({ id: "demo:ord-ct-013", orderCode: "#CT-013" }), true);
+  assert.equal(isSeedDemoOrder({ id: "tenant-ord-ct-014", orderCode: "#CT-999" }), true);
+  assert.equal(isSeedDemoOrder({ id: "custom-1", orderCode: "#CT-014" }), true);
+  assert.equal(isSeedDemoOrder({ id: "ord-ct-015", orderCode: "#CT-015" }), false);
+  assert.equal(isSeedDemoOrder({ id: "ord-ct-001", orderCode: "#CT-001" }), false);
+
+  const seedActive = job({ id: "j-seed", orderId: "ord-ct-012", orderCode: "#CT-012", machineType: "BW_PRINTER", status: "QUEUED" });
+  const seedDone = job({ id: "j-seed-done", orderId: "ord-ct-013", orderCode: "#CT-013", machineType: "COLOR_PRINTER", status: "COMPLETED" });
+  const realActive = job({ id: "j-real", orderId: "ord-ct-015", orderCode: "#CT-015", machineType: "BW_PRINTER", status: "IN_PROGRESS" });
+
+  assert.equal(hasSeedDemoActiveJob([seedActive]), true);
+  assert.equal(hasSeedDemoActiveJob([seedDone]), false);
+  assert.equal(hasSeedDemoActiveJob([realActive]), false);
+  assert.equal(hasSeedDemoActiveJob([seedDone, realActive]), false);
+});
+
+test("completed BW job renders zero active counts and keeps compact Step 1 queue signal", () => {
   const order = makeOrder("CT-101", false, START);
   const onlyJob = order.machineJobs[0];
   onlyJob.status = "COMPLETED";
@@ -343,11 +361,32 @@ test("completed BW job renders zero active counts but keeps its completed card/h
   assert.ok(board.includes("BW: 0"), board.slice(0, 500));
   assert.ok(board.includes("Printer BW Cepat 40 hal/mnt 0 job"), board.slice(0, 500));
   assert.ok(board.includes("Selesai"));
-  assert.ok(audit.includes("Antrean mesin Kosong BW 0"), audit.slice(0, 600));
+  assert.ok(audit.includes("Antrean mesin: Kosong"), audit.slice(0, 600));
+  assert.ok(audit.includes("Lihat antrean"), audit.slice(0, 600));
+  assert.ok(!audit.includes("BW 0 Warna 0 Jilid 0"), "permanent BW/Warna/Jilid counters removed from Step 1");
 });
 
-test("audit banner renders real scheduled ETA for serial color print then binding", () => {
+test("audit banner renders real scheduled ETA without permanent BW/Warna/Jilid counters", () => {
   const order = makeOrder("CT-101", true, START);
   const audit = renderAudit([order], START.toISOString());
-  assert.ok(audit.includes("Antrean mesin ~24 menit BW 0 Warna 1 Jilid 1"), audit.slice(0, 600));
+  assert.ok(audit.includes("Antrean mesin: ~24 menit"), audit.slice(0, 600));
+  assert.ok(audit.includes("Lihat antrean"), audit.slice(0, 600));
+  assert.ok(!audit.includes("Warna 1 Jilid 1"), "permanent station counters removed from Step 1");
+});
+
+test("Step 1 empty state shows Data demo badge on queue signal only when a seeded demo job is active", () => {
+  const seedOrder = makeOrder("ord-ct-012", false, START);
+  seedOrder.orderCode = "#CT-012";
+  seedOrder.machineJobs = seedOrder.machineJobs.map((j) => ({ ...j, orderId: "ord-ct-012", orderCode: "#CT-012" }));
+  const withSeed = renderAudit([seedOrder], START.toISOString());
+  assert.ok(withSeed.includes("Mulai audit PDF pelanggan"));
+  assert.ok(withSeed.includes("Yang dilakukan agen"));
+  assert.ok(!withSeed.includes("Pengaturan cetak"), "4A empty state hides Pengaturan cetak until file selected");
+  assert.equal((withSeed.match(/Data demo/g) ?? []).length, 2, "Data demo on sample chips + active seeded queue");
+
+  const realOrder = makeOrder("ord-ct-020", false, START);
+  realOrder.orderCode = "#CT-020";
+  realOrder.machineJobs = realOrder.machineJobs.map((j) => ({ ...j, orderId: "ord-ct-020", orderCode: "#CT-020" }));
+  const withoutSeed = renderAudit([realOrder], START.toISOString());
+  assert.equal((withoutSeed.match(/Data demo/g) ?? []).length, 1, "Data demo only on sample chips when queue has no seeded order");
 });

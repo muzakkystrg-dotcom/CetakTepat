@@ -17,9 +17,11 @@ import {
   formatDurationMs,
   formatRupiah,
   formatTimeWib,
+  normalizeWaMePhone,
   orderStatusLabel,
   paymentStatusLabel,
   printModeLabel,
+  webhookStatusLabel,
 } from "@/lib/format";
 import type {
   BindingType,
@@ -43,7 +45,7 @@ import type {
   WaNotificationRecord,
 } from "@/lib/types";
 import { AgentTraceDrawer } from "./AgentTraceDrawer";
-import { summarizeActiveQueue } from "@/lib/queue";
+import { hasSeedDemoActiveJob, isSeedDemoOrder, summarizeActiveQueue } from "@/lib/queue";
 import { PrintProof } from "./PrintProof";
 import {
   AlertTriangle,
@@ -51,7 +53,9 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
+  Copy,
   Download,
+  ExternalLink,
   FileText,
   Info,
   Layers,
@@ -345,6 +349,8 @@ export function AuditWorkspace({
   const [copiesHint, setCopiesHint] = useState<string | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileAuditTab>("keputusan");
   const [manualNoteChecked, setManualNoteChecked] = useState(false);
+  const [waCopied, setWaCopied] = useState(false);
+  const waCopyTimerRef = useRef<number | null>(null);
   const step2HeadingRef = useRef<HTMLHeadingElement>(null);
   const prevOrderIdRef = useRef<string | null>(activeOrder?.id ?? null);
   const mobileTabRefs = useRef<Record<MobileAuditTab, HTMLButtonElement | null>>({
@@ -365,6 +371,15 @@ export function AuditWorkspace({
     setDeadlineHint(null);
     setCopiesHint(null);
   }, [activeOrder?.id, activeScenarioId]);
+
+  useEffect(() => {
+    setWaCopied(false);
+    return () => {
+      if (waCopyTimerRef.current !== null) {
+        window.clearTimeout(waCopyTimerRef.current);
+      }
+    };
+  }, [activeOrder?.id]);
 
   useEffect(() => {
     const nextId = activeOrder?.id ?? null;
@@ -737,6 +752,23 @@ export function AuditWorkspace({
     () => summarizeActiveQueue(machineJobs, serverTime),
     [machineJobs, serverTime],
   );
+  const hasSeedDemoQueue = useMemo(
+    () => hasSeedDemoActiveJob(machineJobs),
+    [machineJobs],
+  );
+  const isDemoOrder = useMemo(() => {
+    if (!activeOrder) return false;
+    if (isSeedDemoOrder(activeOrder)) return true;
+    if (activeScenarioId && DEMO_SCENARIOS.some((s) => s.id === activeScenarioId)) {
+      return true;
+    }
+    return DEMO_SCENARIOS.some(
+      (s) =>
+        s.fileName === activeOrder.fileName &&
+        s.customerName === activeOrder.customerName &&
+        s.customerPhone === activeOrder.customerPhone,
+    );
+  }, [activeOrder, activeScenarioId]);
 
   const flaggedPagesList = useMemo(() => {
     if (!displayInspection) return [];
@@ -839,6 +871,61 @@ export function AuditWorkspace({
   const showCoverColor =
     form.bindingType === "SOFT_COVER" || form.bindingType === "HARD_COVER";
   const latestWa = activeOrder?.waNotifications[0] ?? null;
+  const latestWaDigits = latestWa ? normalizeWaMePhone(latestWa.recipientPhone) : "";
+  const latestWaHref =
+    latestWa && latestWaDigits
+      ? `https://wa.me/${latestWaDigits}?text=${encodeURIComponent(latestWa.messageBody)}`
+      : null;
+  const latestWaStatusLabel = !latestWa || !latestWaDigits
+    ? "Draft WA siap, tanpa nomor WhatsApp"
+    : latestWa.webhookStatus === "INVALID_PHONE"
+      ? webhookStatusLabel(latestWa.webhookStatus)
+      : "Siap dibuka lewat wa.me";
+  const handleCopyWa = async (body: string) => {
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(body);
+      ok = true;
+    } catch {
+      const textarea = document.createElement("textarea");
+      textarea.value = body;
+      textarea.setAttribute("readonly", "true");
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        ok = document.execCommand("copy");
+      } catch {
+        ok = false;
+      } finally {
+        document.body.removeChild(textarea);
+      }
+    }
+    if (!ok) return;
+    setWaCopied(true);
+    if (waCopyTimerRef.current !== null) {
+      window.clearTimeout(waCopyTimerRef.current);
+    }
+    waCopyTimerRef.current = window.setTimeout(() => setWaCopied(false), 2000);
+  };
+  const decisionRiskCount = displayRisks.filter(
+    (r) => r.severity === "CRITICAL" || r.severity === "WARNING",
+  ).length;
+  const marginRiskCount = bindingEnabled ? (displayInspection?.marginRiskPages.length ?? 0) : 0;
+  const agentSummaryItems = [
+    marginRiskCount > 0 ? `${marginRiskCount} hal. margin sempit` : "Margin aman",
+    (displayInspection?.accidentalColorPages ?? 0) > 0
+      ? `${displayInspection?.accidentalColorPages ?? 0} hal. link biru`
+      : "Tanpa link biru",
+    hasShortStock ? "Stok kurang" : "Stok cukup",
+    rushConflict
+      ? "Konflik jadwal kilat"
+      : currentEtaIso
+        ? `Estimasi ${formatTimeWib(currentEtaIso)} WIB`
+        : "Jadwal siap",
+    decisionRiskCount > 0 ? `${decisionRiskCount} risiko perlu dicek` : "Risiko aman",
+  ];
   const isBusyLoading = isInspecting || isAuditing || loadingScenarioId !== null;
   const currentFileName = displayInspection?.fileName ?? activeOrder?.fileName ?? "";
   const coverSuffix =
@@ -854,7 +941,8 @@ export function AuditWorkspace({
 
   const renderSampleChips = () => (
     <div className="press-samples">
-      <span>Coba sampel</span>
+      <span>Coba contoh demo</span>
+      <span className="press-demo-badge">Data demo</span>
       {DEMO_SCENARIOS.map((scenario, idx) => (
         <button key={scenario.id} type="button" disabled={isBusyLoading}
           aria-current={activeScenarioId === scenario.id ? "true" : undefined}
@@ -867,6 +955,258 @@ export function AuditWorkspace({
         </button>
       ))}
     </div>
+  );
+
+  const renderEcoToggleControl = () => (
+    <label
+      htmlFor="hitl-convert-eco"
+      className={`mt-2.5 flex min-h-[44px] items-start justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-3 py-2.5 text-xs transition-colors ${
+        isLocked ? "opacity-75" : "cursor-pointer hover:bg-[var(--color-muted)]/70"
+      }`}
+    >
+      <span className="flex items-start gap-2.5">
+        <HitlToggleSwitch
+          id="hitl-convert-eco"
+          name="convertAccidentalColorToBw"
+          disabled={isLocked}
+          checked={effectiveDecisions.convertAccidentalColorToBw}
+          onChange={(checked) =>
+            onDecisionsChange({
+              ...decisions,
+              convertAccidentalColorToBw: checked,
+            })
+          }
+        />
+        <span className="leading-snug text-[var(--color-foreground)]">
+          Ubah{" "}
+          <strong className="font-semibold tabular-nums">
+            {displayInspection?.accidentalColorPages ?? 0}
+          </strong>{" "}
+          halaman link biru menjadi hitam-putih
+        </span>
+      </span>
+      <strong className="shrink-0 font-bold text-[var(--color-success)] tabular-nums">
+        -{formatRupiah(potentialEcoSavings)}
+      </strong>
+    </label>
+  );
+
+  const renderMarginToggleControl = () => (
+    <label
+      htmlFor="hitl-autoscale"
+      className={`mt-2.5 flex min-h-[44px] items-start justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-3 py-2.5 text-xs transition-colors ${
+        isLocked ? "opacity-75" : "cursor-pointer hover:bg-[var(--color-muted)]/70"
+      }`}
+    >
+      <span className="flex items-start gap-2.5">
+        <HitlToggleSwitch
+          id="hitl-autoscale"
+          name="autoScaleNarrowMargin"
+          disabled={isLocked}
+          checked={effectiveDecisions.autoScaleNarrowMargin}
+          onChange={(checked) =>
+            onDecisionsChange({
+              ...decisions,
+              autoScaleNarrowMargin: checked,
+            })
+          }
+        />
+        <span className="leading-snug text-[var(--color-foreground)]">
+          Kecilkan otomatis ke <strong className="tabular-nums">94%</strong>{" "}
+          untuk halaman berisiko terpotong jilid
+        </span>
+      </span>
+      {effectiveDecisions.autoScaleNarrowMargin ? (
+        <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[var(--color-muted-foreground)]">
+          <Ruler aria-hidden="true" className="h-3 w-3" />
+          Aman jilid
+        </span>
+      ) : (
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-destructive-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--color-destructive-ink)]">
+          <AlertTriangle aria-hidden="true" className="h-3 w-3" />
+          Risiko terpotong
+        </span>
+      )}
+    </label>
+  );
+
+  const renderMixedPaperToggleControl = () => (
+    <label
+      htmlFor="hitl-split-trays"
+      className={`mt-2.5 flex min-h-[44px] items-start justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-3 py-2.5 text-xs transition-colors ${
+        isLocked ? "opacity-75" : "cursor-pointer hover:bg-[var(--color-muted)]/70"
+      }`}
+    >
+      <span className="flex items-start gap-2.5">
+        <HitlToggleSwitch
+          id="hitl-split-trays"
+          name="splitPaperTrays"
+          disabled={isLocked}
+          checked={effectiveDecisions.splitPaperTrays}
+          onChange={(checked) =>
+            onDecisionsChange({
+              ...decisions,
+              splitPaperTrays: checked,
+            })
+          }
+        />
+        <span className="leading-snug text-[var(--color-foreground)]">
+          Pisahkan baki kertas {mixedPaperLabel} di tiket mesin
+        </span>
+      </span>
+      <span className="shrink-0 text-xs font-medium text-[var(--color-muted-foreground)]">
+        Cegah potong
+      </span>
+    </label>
+  );
+
+  const renderRushDecisionPanel = (embedded = false) => (
+    <div
+      className={`${embedded ? "mt-2.5" : ""} space-y-2.5 rounded-[var(--radius-md)] border p-3 text-xs ${
+        rushConflict
+          ? "border-[var(--color-destructive-border)] bg-[var(--color-card)]"
+          : "border-[var(--color-accent-border)] bg-[var(--color-accent-soft)]/50"
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          className={`flex items-center gap-1.5 font-bold ${
+            rushConflict
+              ? "text-[var(--color-destructive-ink)]"
+              : "text-[var(--color-accent-ink)]"
+          }`}
+        >
+          <Clock aria-hidden="true" className="h-3.5 w-3.5" />
+          {rushConflict
+            ? "Pilih keputusan order kilat"
+            : effectiveDecisions.rushDecision === "REJECT_RUSH_TO_REGULAR"
+              ? "Order dialihkan ke antrean reguler"
+              : "Pengaturan prioritas order kilat"}
+        </div>
+        <button
+          type="button"
+          onClick={onJumpToQueue}
+          className="inline-flex min-h-[44px] items-center text-xs font-semibold text-[var(--color-primary)] underline underline-offset-2 lg:min-h-[28px]"
+        >
+          Lihat di Antrean Mesin
+        </button>
+      </div>
+
+      {rushConflict &&
+      effectiveSchedule?.impactedOrders &&
+      effectiveSchedule.impactedOrders.length > 0 ? (
+        <ul className="space-y-1.5">
+          {effectiveSchedule.impactedOrders.map((imp) => (
+            <li
+              key={imp.orderId}
+              className="rounded-[var(--radius-sm)] border border-[var(--color-destructive-border)] bg-[var(--color-destructive-surface-subtle)] px-2.5 py-1.5 text-[var(--color-destructive-ink-strong)] tabular-nums"
+            >
+              <strong className="mono">{imp.orderCode}</strong> a.n.{" "}
+              <strong>{imp.customerName}</strong> telat{" "}
+              <strong>{imp.delayMinutes} menit</strong> dari deadline{" "}
+              {formatTimeWib(imp.deadlineAt)} (estimasi baru{" "}
+              {formatTimeWib(imp.newEndAt)} WIB)
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-xs text-[var(--color-secondary)]">
+          {effectiveDecisions.rushDecision === "REJECT_RUSH_TO_REGULAR"
+            ? "Biaya kilat dihapus dan order dijadwalkan reguler tanpa menggeser antrean eksisting."
+            : "Order ini ditandai prioritas kilat. Pastikan keputusan antrean sebelum mencetak."}
+        </p>
+      )}
+
+      <div className="grid grid-cols-1 gap-1.5">
+        {(
+          [
+            {
+              value: "ACCEPT_AND_PREEMPT" as RushDecision,
+              label: "Terima order kilat dan geser antrean",
+              desc: "Dahulukan order ini di depan antrean dan tandai order terdampak.",
+            },
+            {
+              value: "REJECT_RUSH_TO_REGULAR" as RushDecision,
+              label: "Masukkan ke antrean reguler",
+              desc: "Jaga deadline order lain dan hapus biaya kilat.",
+            },
+            {
+              value: "HOLD_AND_WA" as RushDecision,
+              label: "Tahan order & konfirmasi WA",
+              desc: "Jangan ubah antrean/stok, kirim opsi jadwal lewat WA.",
+            },
+          ] as const
+        ).map((opt) => (
+          <label
+            key={opt.value}
+            htmlFor={`rush-decision-${opt.value}`}
+            className={`flex min-h-[44px] items-start gap-2 rounded-[var(--radius-sm)] border px-2.5 py-2 transition-colors ${
+              effectiveDecisions.rushDecision === opt.value
+                ? "border-[var(--color-primary)] bg-[var(--color-card)]"
+                : "border-[var(--color-border)] bg-[var(--color-card)]/70"
+            } ${isLocked ? "opacity-75" : "cursor-pointer"}`}
+          >
+            <input
+              id={`rush-decision-${opt.value}`}
+              type="radio"
+              name="rushDecision"
+              value={opt.value}
+              disabled={isLocked}
+              checked={effectiveDecisions.rushDecision === opt.value}
+              onChange={() =>
+                onDecisionsChange({
+                  ...decisions,
+                  rushDecision: opt.value,
+                })
+              }
+              className="mt-0.5 accent-[var(--color-primary)]"
+            />
+            <span>
+              <strong className="block font-semibold text-[var(--color-foreground)]">
+                {opt.label}
+              </strong>
+              <span className="text-xs text-[var(--color-muted-foreground)]">
+                {opt.desc}
+              </span>
+            </span>
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+
+  const renderShortStockAction = () => (
+    <div
+      role="alert"
+      className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--color-destructive-border)] bg-[var(--color-card)] px-3 py-2 text-xs text-[var(--color-destructive-ink-strong)]"
+    >
+      <span>
+        Restok bahan di tab Stok &amp; Tarif terlebih dahulu atau gunakan tombol Tahan di bagian Keputusan kasir.
+      </span>
+      <button
+        type="button"
+        onClick={onJumpToInventory}
+        className="inline-flex min-h-[44px] shrink-0 items-center rounded-[var(--radius-sm)] border border-[var(--color-destructive-border)] bg-[var(--color-card)] px-3 py-1 text-xs font-semibold text-[var(--color-destructive-ink)] hover:bg-[var(--color-destructive-soft)] lg:min-h-[36px]"
+      >
+        Buka Tab Stok
+      </button>
+    </div>
+  );
+
+  const renderManualNoteCheckbox = () => (
+    <label
+      htmlFor="manual-note-check"
+      className="mt-2.5 flex min-h-[44px] cursor-pointer items-start gap-2.5 rounded-[var(--radius-md)] border border-[var(--color-accent-border)] bg-[var(--color-card)] px-3 py-2.5 text-xs font-medium text-[var(--color-accent-ink)]"
+    >
+      <input
+        id="manual-note-check"
+        type="checkbox"
+        checked={manualNoteChecked}
+        onChange={(e) => setManualNoteChecked(e.target.checked)}
+        className="mt-0.5 accent-[var(--color-primary)]"
+      />
+      <span>Saya sudah mengecek catatan khusus pelanggan secara manual.</span>
+    </label>
   );
 
   const renderThumbnailCard = (page: PageInspection, compact = false) => {
@@ -1048,83 +1388,227 @@ export function AuditWorkspace({
 
       {!activeOrder ? (
         <div className="press-width">
-          <div className="press-desk">
-            <section className="press-sheet">
-              <div>
-                <h1>Periksa PDF sebelum cetak</h1>
-                <p className="max-w-[65ch] leading-relaxed">Cek ukuran kertas, margin jilid, dan halaman berwarna.</p>
-              </div>
+          {isInspecting || isAuditing ? (
+            <div className="press-desk press-desk--solo">
+              <section className="press-sheet" aria-live="polite" aria-busy="true">
+                <div>
+                  <h1>Agen sedang memeriksa PDF</h1>
+                  <p>
+                    Sistem mencari masalah yang dapat memengaruhi biaya, kualitas cetak, dan waktu selesai.
+                  </p>
+                </div>
 
-              <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setIsDragging(true);
-                }}
-                onDragLeave={() => setIsDragging(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setIsDragging(false);
-                  handleFileCheck(e.dataTransfer.files?.[0]);
-                }}
-                className="press-drop"
-                data-dragging={isDragging}
-                aria-busy={isBusyLoading}
-              >
-                {!activeInspection && !isInspecting && (
-                  <>
-                    <PrintProof />
-                    <button className="pick-pdf" type="button" disabled={isBusyLoading}
-                      aria-describedby={dragError ? "pdf-upload-error" : "pdf-limits"}
-                      onClick={() => fileInputRef.current?.click()}>
-                      <Upload size={18} aria-hidden="true" /> Pilih file PDF
+                <div className="press-loading-phase space-y-4">
+                  {isInspecting ? (
+                    <>
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-[var(--color-primary)]">
+                          <span className="inline-flex items-center gap-2">
+                            <RefreshCw aria-hidden="true" className="h-4 w-4 animate-spin" />
+                            {inspectProgress && inspectProgress.total > 0
+                              ? `Memeriksa halaman ${inspectProgress.done} dari ${inspectProgress.total}`
+                              : "Memindai halaman PDF..."}
+                          </span>
+                          {inspectProgress && inspectProgress.total > 0 && (
+                            <span className="tabular-nums text-xs">
+                              {Math.round(
+                                Math.min(1, Math.max(0, inspectProgress.done / inspectProgress.total)) *
+                                  100,
+                              )}
+                              %
+                            </span>
+                          )}
+                        </div>
+                        {inspectProgress && inspectProgress.total > 0 && (
+                          <div className="h-2 overflow-hidden rounded-full bg-[var(--color-muted)]">
+                            <div
+                              className="h-full w-full origin-left bg-[var(--color-primary)] transition-transform duration-150"
+                              style={{
+                                transform: `scaleX(${Math.min(
+                                  1,
+                                  Math.max(0, inspectProgress.done / inspectProgress.total),
+                                )})`,
+                              }}
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      <ol className="press-phase-list">
+                        <li className="press-phase-item" data-state="active">
+                          <span className="press-phase-tag">Aktif</span>
+                          <span>Memeriksa isi dan ukuran halaman</span>
+                        </li>
+                        <li className="press-phase-item" data-state="waiting">
+                          <span className="press-phase-tag">Menunggu</span>
+                          <span>Menghitung tarif, memeriksa stok, mensimulasikan jadwal, menilai risiko</span>
+                        </li>
+                        <li className="press-phase-item" data-state="locked">
+                          <span className="press-phase-tag">Terkunci</span>
+                          <span>Menunggu keputusan kasir</span>
+                        </li>
+                      </ol>
+                    </>
+                  ) : (
+                    <ol className="press-phase-list">
+                      <li className="press-phase-item" data-state="done">
+                        <span className="press-phase-tag">Selesai</span>
+                        <span>
+                          PDF selesai diperiksa
+                          {activeInspection
+                            ? ` (${activeInspection.fileName} · ${activeInspection.pageCount} halaman)`
+                            : ""}
+                        </span>
+                      </li>
+                      <li className="press-phase-item" data-state="active">
+                        <span className="press-phase-tag">Aktif</span>
+                        <span className="inline-flex items-center gap-2">
+                          <RefreshCw aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                          Agen membaca catatan pelanggan, menghitung tarif, memeriksa stok, mensimulasikan jadwal, dan menilai risiko
+                        </span>
+                      </li>
+                      <li className="press-phase-item" data-state="locked">
+                        <span className="press-phase-tag">Terkunci</span>
+                        <span>Menunggu keputusan kasir</span>
+                      </li>
+                    </ol>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--color-border)] pt-3 text-xs text-[var(--color-muted-foreground)]">
+                    <span>
+                      Agen tidak akan mencetak atau mengubah antrean tanpa persetujuan kasir.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onTraceDrawerOpenChange(true)}
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-1.5 text-xs font-semibold text-[var(--color-secondary)] hover:bg-[var(--color-muted)] lg:min-h-[34px]"
+                    >
+                      <Terminal aria-hidden="true" className="h-3.5 w-3.5 text-[var(--color-primary)]" />
+                      Lihat detail proses agen
                     </button>
-                  </>
-                )}
+                  </div>
+                </div>
 
-                <p id="pdf-limits" className="mt-3 text-xs text-[var(--color-muted-foreground)]">
-                  <span className="hidden sm:inline">Atau seret PDF ke sini. </span>
+                <p id="pdf-limits" className="text-xs text-[var(--color-muted-foreground)]">
                   Maks. {MAX_UPLOAD_BYTES / 1024 / 1024} MB, {MAX_UPLOAD_PAGES} halaman.
                 </p>
-
-                {dragError && (
-                  <p
-                    id="pdf-upload-error"
-                    role="alert"
-                    className="mt-3 inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--color-destructive-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--color-destructive-ink)]"
-                  >
-                    <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-                    {dragError}
+              </section>
+            </div>
+          ) : !activeInspection ? (
+            <div className="press-desk press-desk--solo">
+              <section className="press-sheet">
+                <div>
+                  <h1>Mulai audit PDF pelanggan</h1>
+                  <p>
+                    Upload PDF. Agen memeriksa risiko cetak, menghitung biaya, lalu menunggu keputusan kasir sebelum mengubah antrean.
                   </p>
-                )}
+                </div>
 
-                {isInspecting && (
-                  <div className="mx-auto mt-5 max-w-sm rounded-[var(--radius-md)] border border-[var(--color-primary)] bg-[var(--color-card)] p-3 text-left text-xs">
-                    <div className="flex items-center justify-between font-semibold text-[var(--color-primary)]">
-                      <span>Memindai halaman PDF...</span>
-                      {inspectProgress && (
-                        <span className="tabular-nums">
-                          {inspectProgress.done}/{inspectProgress.total}
-                        </span>
-                      )}
-                    </div>
-                    {inspectProgress && inspectProgress.total > 0 && (
-                      <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--color-muted)]">
-                        <div
-                          className="h-full w-full origin-left bg-[var(--color-primary)] transition-transform duration-150"
-                          style={{
-                            transform: `scaleX(${Math.min(
-                              1,
-                              Math.max(0, inspectProgress.done / inspectProgress.total),
-                            )})`,
-                          }}
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDragging(true);
+                  }}
+                  onDragLeave={() => setIsDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDragging(false);
+                    handleFileCheck(e.dataTransfer.files?.[0]);
+                  }}
+                  className="press-drop"
+                  data-dragging={isDragging}
+                  aria-busy={isBusyLoading}
+                >
+                  <PrintProof />
+                  <button
+                    className="pick-pdf"
+                    type="button"
+                    disabled={isBusyLoading}
+                    aria-describedby={dragError ? "pdf-upload-error" : "pdf-limits"}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <Upload size={18} aria-hidden="true" /> Upload PDF
+                  </button>
 
-                {activeInspection && !isInspecting && (
-                  <div className="mx-auto mt-5 flex max-w-md flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-3.5 py-2.5 text-left text-xs">
+                  <p id="pdf-limits" className="mt-3 text-xs text-[var(--color-muted-foreground)]">
+                    <span className="hidden sm:inline">Atau seret PDF ke sini. </span>
+                    Maks. {MAX_UPLOAD_BYTES / 1024 / 1024} MB, {MAX_UPLOAD_PAGES} halaman.
+                  </p>
+
+                  {dragError && (
+                    <p
+                      id="pdf-upload-error"
+                      role="alert"
+                      className="mt-3 inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--color-destructive-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--color-destructive-ink)]"
+                    >
+                      <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                      {dragError}
+                    </p>
+                  )}
+                </div>
+
+                {renderSampleChips()}
+
+                <div className="press-agent-brief">
+                  <h2>Yang dilakukan agen</h2>
+                  <ol>
+                    {[
+                      "Membaca catatan pelanggan",
+                      "Memeriksa isi dan ukuran setiap halaman",
+                      "Menghitung tarif, stok, dan estimasi selesai",
+                      "Menemukan risiko sebelum cetak",
+                      "Berhenti sebelum keputusan kasir",
+                    ].map((item, idx) => (
+                      <li key={item}>
+                        <b className="mono">{idx + 1}</b>
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+
+                <div className="press-load">
+                  <Printer size={16} aria-hidden="true" className="text-[var(--color-primary)]" />
+                  <span>
+                    Antrean mesin:{" "}
+                    <strong>
+                      {liveQueueSummary.total ? `~${liveQueueSummary.etaMinutes} menit` : "Kosong"}
+                    </strong>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <button type="button" onClick={onJumpToQueue}>
+                    Lihat antrean
+                  </button>
+                  {hasSeedDemoQueue && <span className="press-demo-badge">Data demo</span>}
+                </div>
+              </section>
+            </div>
+          ) : (
+            <div className="press-desk">
+              <section className="press-sheet">
+                <div>
+                  <h1>PDF pelanggan siap diperiksa</h1>
+                  <p>
+                    Periksa ringkasan file dan atur kebutuhan cetak sebelum menjalankan pemeriksaan agen.
+                  </p>
+                </div>
+
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDragging(true);
+                  }}
+                  onDragLeave={() => setIsDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDragging(false);
+                    handleFileCheck(e.dataTransfer.files?.[0]);
+                  }}
+                  className="press-drop"
+                  data-dragging={isDragging}
+                  aria-busy={isBusyLoading}
+                >
+                  <div className="mx-auto flex max-w-md flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-card)] px-3.5 py-2.5 text-left text-xs">
                     <div className="flex min-w-0 items-center gap-2.5">
                       <FileText
                         aria-hidden="true"
@@ -1156,430 +1640,453 @@ export function AuditWorkspace({
                       Ganti
                     </button>
                   </div>
-                )}
 
-                {activeInspection && !isInspecting && (
                   <p className="inline-flex flex-wrap items-center justify-center gap-2">
                     <Ruler aria-hidden="true" size={16} /> Lebar maks. {Math.round(previewPageWidthMm)} mm
                     {bindingEnabled && ` · Margin aman jilid ${MARGIN_THRESHOLD_MM} mm`}
                   </p>
-                )}
-              </div>
-              {renderSampleChips()}
-              <div className="press-load">
-                <button type="button" onClick={onJumpToQueue}>
-                  <Printer size={18} aria-hidden="true" /> Antrean mesin
-                  <span>{liveQueueSummary.total ? `~${liveQueueSummary.etaMinutes} menit` : "Kosong"}</span>
-                </button>
-                <span>BW <strong>{liveQueueSummary.bwCount}</strong></span>
-                <span>Warna <strong>{liveQueueSummary.colorCount}</strong></span>
-                <span>Jilid <strong>{liveQueueSummary.bindingCount}</strong></span>
-              </div>
-            </section>
 
-            <section className="press-settings">
-              <h2><Layers size={20} aria-hidden="true" /> Pengaturan cetak</h2>
-              <div className="space-y-4">
-                <div className={`grid grid-cols-1 gap-3 ${showCoverColor ? "sm:grid-cols-2" : ""}`}>
-                  <label htmlFor="binding-type" className="block">
-                    <span className="text-xs font-semibold text-[var(--color-secondary)]">
-                      Layanan jilid
-                    </span>
-                    <select
-                      id="binding-type"
-                      name="bindingType"
-                      value={form.bindingType}
-                      onChange={(e) => {
-                        const nextBinding = e.target.value as BindingType;
-                        const needsCover =
-                          nextBinding === "SOFT_COVER" || nextBinding === "HARD_COVER";
-                        onFormChange({
-                          ...form,
-                          bindingType: nextBinding,
-                          coverColor: needsCover
-                            ? form.coverColor === "NONE"
-                              ? "BIRU"
-                              : form.coverColor
-                            : "NONE",
-                        });
-                      }}
-                      className="mt-1.5 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] lg:min-h-[38px] lg:text-sm"
+                  <p id="pdf-limits" className="mt-3 text-xs text-[var(--color-muted-foreground)]">
+                    <span className="hidden sm:inline">Atau seret PDF lain ke sini. </span>
+                    Maks. {MAX_UPLOAD_BYTES / 1024 / 1024} MB, {MAX_UPLOAD_PAGES} halaman.
+                  </p>
+
+                  {dragError && (
+                    <p
+                      id="pdf-upload-error"
+                      role="alert"
+                      className="mt-3 inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--color-destructive-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--color-destructive-ink)]"
                     >
-                      {(Object.keys(BINDING_LABELS) as BindingType[]).map((key) => (
-                        <option key={key} value={key}>
-                          {BINDING_LABELS[key]}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  {showCoverColor && (
-                    <label htmlFor="cover-color" className="block">
-                      <span className="text-xs font-semibold text-[var(--color-secondary)]">
-                        Warna cover
-                      </span>
-                      <select
-                        id="cover-color"
-                        name="coverColor"
-                        value={form.coverColor}
-                        onChange={(e) =>
-                          onFormChange({ ...form, coverColor: e.target.value as CoverColor })
-                        }
-                        className="mt-1.5 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] lg:min-h-[38px] lg:text-sm"
-                      >
-                        <option value="BIRU">Biru</option>
-                        <option value="MERAH">Merah</option>
-                        <option value="HIJAU">Hijau</option>
-                        <option value="KUNING">Kuning</option>
-                      </select>
-                    </label>
+                      <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                      {dragError}
+                    </p>
                   )}
                 </div>
 
-                {/* F-1: Jumlah rangkap & mode cetak 1 Muka / Bolak-Balik */}
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label htmlFor="copies-count" className="block">
-                    <span className="text-xs font-semibold text-[var(--color-secondary)]">
-                      Jumlah rangkap
-                    </span>
-                    <input
-                      id="copies-count"
-                      name="copies"
-                      type="number"
-                      inputMode="numeric"
-                      min={1}
-                      max={100}
-                      aria-describedby={copiesHint ? "copies-hint" : undefined}
-                      value={copiesDraft}
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        setCopiesDraft(raw);
-                        setCopiesHint(null);
-                        const trimmed = raw.trim();
-                        if (trimmed === "") return;
-                        const parsed = Number(trimmed);
-                        if (
-                          Number.isFinite(parsed) &&
-                          Number.isInteger(parsed) &&
-                          parsed >= 1 &&
-                          parsed <= 100
-                        ) {
-                          onFormChange({ ...form, copies: parsed });
-                        }
-                      }}
-                      onBlur={() => {
-                        const trimmed = copiesDraft.trim();
-                        const parsed = Number(trimmed);
-                        if (trimmed === "" || !Number.isFinite(parsed) || Math.round(parsed) < 1) {
-                          setCopiesDraft("1");
-                          setCopiesHint("Minimal 1 rangkap. Disesuaikan ke 1.");
-                          if (form.copies !== 1) onFormChange({ ...form, copies: 1 });
-                          return;
-                        }
-                        const rounded = Math.round(parsed);
-                        if (rounded > 100) {
-                          setCopiesDraft("100");
-                          setCopiesHint("Maksimal 100 rangkap per order, disesuaikan ke 100.");
-                          if (form.copies !== 100) onFormChange({ ...form, copies: 100 });
-                          return;
-                        }
-                        setCopiesDraft(String(rounded));
-                        setCopiesHint(null);
-                        if (form.copies !== rounded) onFormChange({ ...form, copies: rounded });
-                      }}
-                      className="mt-1.5 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base font-medium text-[var(--color-foreground)] tabular-nums lg:min-h-[38px] lg:text-sm"
-                    />
-                    {copiesHint && (
-                      <span
-                        id="copies-hint"
-                        aria-live="polite"
-                        className="mt-1 block text-[11px] font-medium text-[var(--color-accent-ink)]"
-                      >
-                        {copiesHint}
+                {renderSampleChips()}
+
+                <div className="press-load">
+                  <Printer size={16} aria-hidden="true" className="text-[var(--color-primary)]" />
+                  <span>
+                    Antrean mesin:{" "}
+                    <strong>
+                      {liveQueueSummary.total ? `~${liveQueueSummary.etaMinutes} menit` : "Kosong"}
+                    </strong>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <button type="button" onClick={onJumpToQueue}>
+                    Lihat antrean
+                  </button>
+                  {hasSeedDemoQueue && <span className="press-demo-badge">Data demo</span>}
+                </div>
+              </section>
+
+              <section className="press-settings">
+                <h2><Layers size={20} aria-hidden="true" /> Pengaturan cetak</h2>
+                <div className="space-y-4">
+                  <div className={`grid grid-cols-1 gap-3 ${showCoverColor ? "sm:grid-cols-2" : ""}`}>
+                    <label htmlFor="binding-type" className="block">
+                      <span className="text-xs font-semibold text-[var(--color-secondary)]">
+                        Layanan jilid
                       </span>
+                      <select
+                        id="binding-type"
+                        name="bindingType"
+                        value={form.bindingType}
+                        onChange={(e) => {
+                          const nextBinding = e.target.value as BindingType;
+                          const needsCover =
+                            nextBinding === "SOFT_COVER" || nextBinding === "HARD_COVER";
+                          onFormChange({
+                            ...form,
+                            bindingType: nextBinding,
+                            coverColor: needsCover
+                              ? form.coverColor === "NONE"
+                                ? "BIRU"
+                                : form.coverColor
+                              : "NONE",
+                          });
+                        }}
+                        className="mt-1.5 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] lg:min-h-[38px] lg:text-sm"
+                      >
+                        {(Object.keys(BINDING_LABELS) as BindingType[]).map((key) => (
+                          <option key={key} value={key}>
+                            {BINDING_LABELS[key]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    {showCoverColor && (
+                      <label htmlFor="cover-color" className="block">
+                        <span className="text-xs font-semibold text-[var(--color-secondary)]">
+                          Warna cover
+                        </span>
+                        <select
+                          id="cover-color"
+                          name="coverColor"
+                          value={form.coverColor}
+                          onChange={(e) =>
+                            onFormChange({ ...form, coverColor: e.target.value as CoverColor })
+                          }
+                          className="mt-1.5 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] lg:min-h-[38px] lg:text-sm"
+                        >
+                          <option value="BIRU">Biru</option>
+                          <option value="MERAH">Merah</option>
+                          <option value="HIJAU">Hijau</option>
+                          <option value="KUNING">Kuning</option>
+                        </select>
+                      </label>
                     )}
-                  </label>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <label htmlFor="copies-count" className="block">
+                      <span className="text-xs font-semibold text-[var(--color-secondary)]">
+                        Jumlah rangkap
+                      </span>
+                      <input
+                        id="copies-count"
+                        name="copies"
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        max={100}
+                        aria-describedby={copiesHint ? "copies-hint" : undefined}
+                        value={copiesDraft}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setCopiesDraft(raw);
+                          setCopiesHint(null);
+                          const trimmed = raw.trim();
+                          if (trimmed === "") return;
+                          const parsed = Number(trimmed);
+                          if (
+                            Number.isFinite(parsed) &&
+                            Number.isInteger(parsed) &&
+                            parsed >= 1 &&
+                            parsed <= 100
+                          ) {
+                            onFormChange({ ...form, copies: parsed });
+                          }
+                        }}
+                        onBlur={() => {
+                          const trimmed = copiesDraft.trim();
+                          const parsed = Number(trimmed);
+                          if (trimmed === "" || !Number.isFinite(parsed) || Math.round(parsed) < 1) {
+                            setCopiesDraft("1");
+                            setCopiesHint("Minimal 1 rangkap. Disesuaikan ke 1.");
+                            if (form.copies !== 1) onFormChange({ ...form, copies: 1 });
+                            return;
+                          }
+                          const rounded = Math.round(parsed);
+                          if (rounded > 100) {
+                            setCopiesDraft("100");
+                            setCopiesHint("Maksimal 100 rangkap per order, disesuaikan ke 100.");
+                            if (form.copies !== 100) onFormChange({ ...form, copies: 100 });
+                            return;
+                          }
+                          setCopiesDraft(String(rounded));
+                          setCopiesHint(null);
+                          if (form.copies !== rounded) onFormChange({ ...form, copies: rounded });
+                        }}
+                        className="mt-1.5 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base font-medium text-[var(--color-foreground)] tabular-nums lg:min-h-[38px] lg:text-sm"
+                      />
+                      {copiesHint && (
+                        <span
+                          id="copies-hint"
+                          aria-live="polite"
+                          className="mt-1 block text-[11px] font-medium text-[var(--color-accent-ink)]"
+                        >
+                          {copiesHint}
+                        </span>
+                      )}
+                    </label>
+
+                    <div>
+                      <span className="text-xs font-semibold text-[var(--color-secondary)]">
+                        Mode cetak
+                      </span>
+                      <div className="mt-1.5 grid grid-cols-2 gap-1 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-muted)] p-1">
+                        {(
+                          [
+                            { value: "SINGLE_SIDED" as PrintMode, label: "1 Muka" },
+                            { value: "DUPLEX" as PrintMode, label: "Bolak-Balik" },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.value}
+                            aria-pressed={form.printMode === opt.value}
+                            type="button"
+                            onClick={() => onFormChange({ ...form, printMode: opt.value })}
+                            className={`min-h-[44px] rounded-[var(--radius-sm)] px-2 text-xs font-semibold transition-colors lg:min-h-[32px] ${
+                              form.printMode === opt.value
+                                ? "bg-[var(--color-card)] text-[var(--color-primary)]"
+                                : "text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)]"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
 
                   <div>
-                    <span className="text-xs font-semibold text-[var(--color-secondary)]">
-                      Mode cetak
-                    </span>
-                    <div className="mt-1.5 grid grid-cols-2 gap-1 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-muted)] p-1">
-                      {(
-                        [
-                          { value: "SINGLE_SIDED" as PrintMode, label: "1 Muka" },
-                          { value: "DUPLEX" as PrintMode, label: "Bolak-Balik" },
-                        ] as const
-                      ).map((opt) => (
+                    <label htmlFor="deadline-minutes" className="block">
+                      <span className="text-xs font-semibold text-[var(--color-secondary)]">
+                        Target ambil
+                      </span>
+                      <div className="relative mt-1.5">
+                        <input
+                          id="deadline-minutes"
+                          name="deadlineMinutesFromNow"
+                          type="number"
+                          inputMode="numeric"
+                          min={5}
+                          max={10080}
+                          step={5}
+                          aria-describedby="deadline-hint"
+                          value={deadlineDraft}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setDeadlineDraft(raw);
+                            setDeadlineHint(null);
+                            const parsed = Number(raw);
+                            if (
+                              raw !== "" &&
+                              Number.isFinite(parsed) &&
+                              parsed >= 5 &&
+                              parsed <= 10080
+                            ) {
+                              onFormChange({
+                                ...form,
+                                deadlineMinutesFromNow: Math.round(parsed),
+                              });
+                            }
+                          }}
+                          onBlur={() => {
+                            const trimmed = deadlineDraft.trim();
+                            const parsed = Number(deadlineDraft);
+                            if (trimmed === "" || !Number.isFinite(parsed)) {
+                              setDeadlineDraft("60");
+                              setDeadlineHint("Diatur ke default 60 menit (batas 5 sampai 10.080 menit).");
+                              if (form.deadlineMinutesFromNow !== 60) {
+                                onFormChange({ ...form, deadlineMinutesFromNow: 60 });
+                              }
+                              return;
+                            }
+                            const rounded = Math.round(parsed);
+                            const clamped = Math.min(10080, Math.max(5, rounded));
+                            setDeadlineDraft(String(clamped));
+                            if (rounded < 5) {
+                              setDeadlineHint("Minimal 5 menit. Disesuaikan ke 5 menit.");
+                            } else if (rounded > 10080) {
+                              setDeadlineHint(
+                                "Maksimal 7 hari (10.080 menit). Disesuaikan ke 10.080 menit.",
+                              );
+                            } else {
+                              setDeadlineHint(null);
+                            }
+                            if (clamped !== form.deadlineMinutesFromNow) {
+                              onFormChange({
+                                ...form,
+                                deadlineMinutesFromNow: clamped,
+                              });
+                            }
+                          }}
+                          className="min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] py-2 pr-16 pl-3 text-base font-medium text-[var(--color-foreground)] tabular-nums lg:min-h-[38px] lg:text-sm"
+                        />
+                        <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs font-medium text-[var(--color-muted-foreground)]">
+                          menit
+                        </span>
+                      </div>
+                    </label>
+                    <div className="press-presets">
+                      {[
+                        { label: "30 mnt", mins: 30 },
+                        { label: "60 mnt", mins: 60 },
+                        { label: "3 jam", mins: 180 },
+                        { label: "24 jam", mins: 1440 },
+                      ].map((preset) => (
                         <button
-                          key={opt.value}
-                                                    aria-pressed={form.printMode === opt.value}
-                                                    type="button"
-                          onClick={() => onFormChange({ ...form, printMode: opt.value })}
-                          className={`min-h-[44px] rounded-[var(--radius-sm)] px-2 text-xs font-semibold transition-colors lg:min-h-[32px] ${
-                            form.printMode === opt.value
+                          key={preset.mins}
+                          aria-pressed={form.deadlineMinutesFromNow === preset.mins}
+                          type="button"
+                          onClick={() => {
+                            setDeadlineDraft(String(preset.mins));
+                            setDeadlineHint(null);
+                            onFormChange({ ...form, deadlineMinutesFromNow: preset.mins });
+                          }}
+                          className={`min-h-[44px] rounded-[var(--radius-sm)] border px-2.5 text-xs font-medium tabular-nums transition-colors lg:min-h-[32px] ${
+                            form.deadlineMinutesFromNow === preset.mins
+                              ? "border-[var(--color-primary)] bg-[var(--color-primary-soft)] text-[var(--color-primary)]"
+                              : "border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-secondary)] hover:bg-[var(--color-muted)]"
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                    <p
+                      id="deadline-hint"
+                      aria-live="polite"
+                      className={`mt-1 text-xs tabular-nums ${
+                        deadlineHint
+                          ? "font-medium text-[var(--color-accent-ink)]"
+                          : "text-[var(--color-muted-foreground)]"
+                      }`}
+                    >
+                      {deadlineHint ?? "Dari sekarang (hingga 7 hari / 10.080 menit)."}
+                    </p>
+                  </div>
+
+                  <details
+                    open={form.isRush}
+                    className="group rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-background)]"
+                  >
+                    <summary className="flex min-h-[44px] list-none items-center justify-between gap-2 px-3 py-2 text-xs font-semibold text-[var(--color-secondary)] lg:min-h-[38px]">
+                      <span>Opsi tambahan (prioritas kilat)</span>
+                      <ChevronDown
+                        aria-hidden="true"
+                        className="h-4 w-4 shrink-0 text-[var(--color-muted-foreground)] transition-transform group-open:rotate-180"
+                      />
+                    </summary>
+                    <div className="rounded-b-[var(--radius-md)] border-t border-[var(--color-border)] bg-[var(--color-card)] p-3">
+                      <span className="text-xs font-semibold text-[var(--color-secondary)]">
+                        Prioritas
+                      </span>
+                      <div className="mt-1.5 grid grid-cols-2 gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-muted)] p-1">
+                        <label
+                          htmlFor="priority-regular"
+                          className={`flex min-h-[44px] cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-xs font-semibold transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-[var(--color-primary)] lg:min-h-[34px] ${
+                            !form.isRush
                               ? "bg-[var(--color-card)] text-[var(--color-primary)]"
                               : "text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)]"
                           }`}
                         >
-                          {opt.label}
-                        </button>
-                      ))}
+                          <input
+                            id="priority-regular"
+                            type="radio"
+                            name="priority"
+                            value="regular"
+                            className="sr-only"
+                            checked={!form.isRush}
+                            onChange={() => onFormChange({ ...form, isRush: false })}
+                          />
+                          Reguler
+                        </label>
+                        <label
+                          htmlFor="priority-rush"
+                          className={`flex min-h-[44px] cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-xs font-semibold transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-[var(--color-primary)] lg:min-h-[34px] ${
+                            form.isRush
+                              ? "bg-[var(--color-destructive-soft)] text-[var(--color-destructive-ink)]"
+                              : "text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)]"
+                          }`}
+                        >
+                          <input
+                            id="priority-rush"
+                            type="radio"
+                            name="priority"
+                            value="rush"
+                            className="sr-only"
+                            checked={form.isRush}
+                            onChange={() => onFormChange({ ...form, isRush: true })}
+                          />
+                          Kilat
+                        </label>
+                      </div>
                     </div>
-                  </div>
-                </div>
+                  </details>
 
-                <div>
-                  <span className="text-xs font-semibold text-[var(--color-secondary)]">
-                    Prioritas
-                  </span>
-                  <div className="mt-1.5 grid grid-cols-2 gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-muted)] p-1">
-                    <label
-                      htmlFor="priority-regular"
-                      className={`flex min-h-[44px] cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-xs font-semibold transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-[var(--color-primary)] lg:min-h-[34px] ${
-                        !form.isRush
-                          ? "bg-[var(--color-card)] text-[var(--color-primary)]"
-                          : "text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)]"
-                      }`}
-                    >
-                      <input
-                        id="priority-regular"
-                        type="radio"
-                        name="priority"
-                        value="regular"
-                        className="sr-only"
-                        checked={!form.isRush}
-                        onChange={() => onFormChange({ ...form, isRush: false })}
+                  <details className="group rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-background)]">
+                    <summary className="flex min-h-[44px] list-none items-center justify-between gap-2 px-3 py-2 text-xs font-semibold text-[var(--color-secondary)] lg:min-h-[38px]">
+                      <span>Detail pelanggan &amp; catatan (opsional)</span>
+                      <ChevronDown
+                        aria-hidden="true"
+                        className="h-4 w-4 shrink-0 text-[var(--color-muted-foreground)] transition-transform group-open:rotate-180"
                       />
-                      Reguler
-                    </label>
-                    <label
-                      htmlFor="priority-rush"
-                      className={`flex min-h-[44px] cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-xs font-semibold transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-[var(--color-primary)] lg:min-h-[34px] ${
-                        form.isRush
-                          ? "bg-[var(--color-destructive-soft)] text-[var(--color-destructive-ink)]"
-                          : "text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)]"
-                      }`}
-                    >
-                      <input
-                        id="priority-rush"
-                        type="radio"
-                        name="priority"
-                        value="rush"
-                        className="sr-only"
-                        checked={form.isRush}
-                        onChange={() => onFormChange({ ...form, isRush: true })}
-                      />
-                      Kilat
-                    </label>
-                  </div>
-                </div>
+                    </summary>
+                    <div className="space-y-3 rounded-b-[var(--radius-md)] border-t border-[var(--color-border)] bg-[var(--color-card)] p-3">
+                      <p className="text-[11px] text-[var(--color-muted-foreground)]">
+                        Data order yang tersedia. Nama dan nomor WhatsApp tidak wajib untuk menjalankan pemeriksaan.
+                      </p>
+                      <label htmlFor="customer-name" className="block">
+                        <span className="text-xs font-semibold text-[var(--color-secondary)]">
+                          Nama pelanggan (opsional)
+                        </span>
+                        <input
+                          id="customer-name"
+                          name="customerName"
+                          type="text"
+                          autoComplete="name"
+                          value={form.customerName}
+                          onChange={(e) =>
+                            onFormChange({ ...form, customerName: e.target.value })
+                          }
+                          placeholder="Nama pelanggan"
+                          className="mt-1 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] lg:min-h-[36px] lg:text-xs"
+                        />
+                      </label>
 
-                <div>
-                  <label htmlFor="deadline-minutes" className="block">
-                    <span className="text-xs font-semibold text-[var(--color-secondary)]">
-                      Target ambil
-                    </span>
-                    <div className="relative mt-1.5">
-                      <input
-                        id="deadline-minutes"
-                        name="deadlineMinutesFromNow"
-                        type="number"
-                        inputMode="numeric"
-                        min={5}
-                        max={10080}
-                        step={5}
-                        aria-describedby="deadline-hint"
-                        value={deadlineDraft}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          setDeadlineDraft(raw);
-                          setDeadlineHint(null);
-                          const parsed = Number(raw);
-                          if (
-                            raw !== "" &&
-                            Number.isFinite(parsed) &&
-                            parsed >= 5 &&
-                            parsed <= 10080
-                          ) {
-                            onFormChange({
-                              ...form,
-                              deadlineMinutesFromNow: Math.round(parsed),
-                            });
+                      <label htmlFor="customer-phone" className="block">
+                        <span className="text-xs font-semibold text-[var(--color-secondary)]">
+                          No. WA (opsional)
+                        </span>
+                        <input
+                          id="customer-phone"
+                          name="customerPhone"
+                          type="tel"
+                          inputMode="tel"
+                          autoComplete="tel"
+                          value={form.customerPhone}
+                          onChange={(e) =>
+                            onFormChange({ ...form, customerPhone: e.target.value })
                           }
-                        }}
-                        onBlur={() => {
-                          const trimmed = deadlineDraft.trim();
-                          const parsed = Number(deadlineDraft);
-                          if (trimmed === "" || !Number.isFinite(parsed)) {
-                            setDeadlineDraft("60");
-                            setDeadlineHint("Diatur ke default 60 menit (batas 5 sampai 10.080 menit).");
-                            if (form.deadlineMinutesFromNow !== 60) {
-                              onFormChange({ ...form, deadlineMinutesFromNow: 60 });
-                            }
-                            return;
+                          placeholder="08xx-xxxx-xxxx"
+                          className="mt-1 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] tabular-nums lg:min-h-[36px] lg:text-xs"
+                        />
+                      </label>
+
+                      <label htmlFor="customer-note" className="block">
+                        <span className="text-xs font-semibold text-[var(--color-secondary)]">
+                          Catatan pelanggan (opsional)
+                        </span>
+                        <textarea
+                          id="customer-note"
+                          name="customerNote"
+                          rows={2}
+                          value={form.customerNote}
+                          onChange={(e) =>
+                            onFormChange({ ...form, customerNote: e.target.value })
                           }
-                          const rounded = Math.round(parsed);
-                          const clamped = Math.min(10080, Math.max(5, rounded));
-                          setDeadlineDraft(String(clamped));
-                          if (rounded < 5) {
-                            setDeadlineHint("Minimal 5 menit. Disesuaikan ke 5 menit.");
-                          } else if (rounded > 10080) {
-                            setDeadlineHint(
-                              "Maksimal 7 hari (10.080 menit). Disesuaikan ke 10.080 menit.",
-                            );
-                          } else {
-                            setDeadlineHint(null);
-                          }
-                          if (clamped !== form.deadlineMinutesFromNow) {
-                            onFormChange({
-                              ...form,
-                              deadlineMinutesFromNow: clamped,
-                            });
-                          }
-                        }}
-                        className="min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] py-2 pr-16 pl-3 text-base font-medium text-[var(--color-foreground)] tabular-nums lg:min-h-[38px] lg:text-sm"
-                      />
-                      <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs font-medium text-[var(--color-muted-foreground)]">
-                        menit
-                      </span>
+                          placeholder="Contoh: Jilid soft cover biru, kalau ada link biru ubah ke BW saja."
+                          className="mt-1 w-full resize-none rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] lg:text-xs"
+                        />
+                      </label>
                     </div>
-                  </label>
-                  <div className="press-presets">
-                                      {[
-                                        { label: "30 mnt", mins: 30 },
-                      { label: "60 mnt", mins: 60 },
-                      { label: "3 jam", mins: 180 },
-                      { label: "24 jam", mins: 1440 },
-                    ].map((preset) => (
-                      <button
-                        key={preset.mins}
-                        aria-pressed={form.deadlineMinutesFromNow === preset.mins}
-                        type="button"
-                        onClick={() => {
-                          setDeadlineDraft(String(preset.mins));
-                          setDeadlineHint(null);
-                          onFormChange({ ...form, deadlineMinutesFromNow: preset.mins });
-                        }}
-                        className={`min-h-[44px] rounded-[var(--radius-sm)] border px-2.5 text-xs font-medium tabular-nums transition-colors lg:min-h-[32px] ${
-                          form.deadlineMinutesFromNow === preset.mins
-                            ? "border-[var(--color-primary)] bg-[var(--color-primary-soft)] text-[var(--color-primary)]"
-                            : "border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-secondary)] hover:bg-[var(--color-muted)]"
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                  <p
-                    id="deadline-hint"
-                    aria-live="polite"
-                    className={`mt-1 text-xs tabular-nums ${
-                      deadlineHint
-                        ? "font-medium text-[var(--color-accent-ink)]"
-                        : "text-[var(--color-muted-foreground)]"
-                    }`}
+                  </details>
+
+                  <button
+                    type="button"
+                    onClick={onRunAudit}
+                    disabled={!activeInspection || isBusyLoading}
+                    aria-describedby="run-audit-helper"
+                    title="Jalankan pemeriksaan agen (Ctrl/Cmd+Enter)"
+                    className="press-run"
                   >
-                    {deadlineHint ?? "Dari sekarang (hingga 7 hari / 10.080 menit)."}
-                  </p>
-                </div>
-
-                {/* Akordeon Detail Pelanggan (Tertutup Default) */}
-                <details className="group rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-background)]">
-                  <summary className="flex min-h-[44px] list-none items-center justify-between gap-2 px-3 py-2 text-xs font-semibold text-[var(--color-secondary)] lg:min-h-[38px]">
-                    <span>Detail pelanggan &amp; catatan (opsional)</span>
-                    <ChevronDown
-                      aria-hidden="true"
-                      className="h-4 w-4 shrink-0 text-[var(--color-muted-foreground)] transition-transform group-open:rotate-180"
-                    />
-                  </summary>
-                  <div className="space-y-3 rounded-b-[var(--radius-md)] border-t border-[var(--color-border)] bg-[var(--color-card)] p-3">
-                    <label htmlFor="customer-name" className="block">
-                      <span className="text-xs font-semibold text-[var(--color-secondary)]">
-                        Nama pelanggan (opsional)
-                      </span>
-                      <input
-                        id="customer-name"
-                        name="customerName"
-                        type="text"
-                        autoComplete="name"
-                        value={form.customerName}
-                        onChange={(e) =>
-                          onFormChange({ ...form, customerName: e.target.value })
-                        }
-                        placeholder="Nama pelanggan"
-                        className="mt-1 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] lg:min-h-[36px] lg:text-xs"
-                      />
-                    </label>
-
-                    <label htmlFor="customer-phone" className="block">
-                      <span className="text-xs font-semibold text-[var(--color-secondary)]">
-                        No. WA (opsional)
-                      </span>
-                      <input
-                        id="customer-phone"
-                        name="customerPhone"
-                        type="tel"
-                        inputMode="tel"
-                        autoComplete="tel"
-                        value={form.customerPhone}
-                        onChange={(e) =>
-                          onFormChange({ ...form, customerPhone: e.target.value })
-                        }
-                        placeholder="08xx-xxxx-xxxx"
-                        className="mt-1 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] tabular-nums lg:min-h-[36px] lg:text-xs"
-                      />
-                    </label>
-
-                    <label htmlFor="customer-note" className="block">
-                      <span className="text-xs font-semibold text-[var(--color-secondary)]">
-                        Catatan pelanggan (opsional)
-                      </span>
-                      <textarea
-                        id="customer-note"
-                        name="customerNote"
-                        rows={2}
-                        value={form.customerNote}
-                        onChange={(e) =>
-                          onFormChange({ ...form, customerNote: e.target.value })
-                        }
-                        placeholder="Contoh: Jilid soft cover biru, kalau ada link biru ubah ke BW saja."
-                        className="mt-1 w-full resize-none rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] lg:text-xs"
-                      />
-                    </label>
-                  </div>
-                </details>
-
-                <button
-                  type="button"
-                  onClick={onRunAudit}
-                  disabled={!activeInspection || isBusyLoading}
-                  aria-describedby={!activeInspection && !isBusyLoading ? "run-audit-hint" : undefined}
-                  title="Periksa dokumen (Ctrl/Cmd+Enter)"
-                  className="press-run"
-                >
-                  {isAuditing && (
-                    <RefreshCw aria-hidden="true" className="h-4 w-4 animate-spin" />
-                  )}
-                  <span>
-                    {isAuditing
-                      ? "Memeriksa Dokumen..."
-                      : isInspecting
-                        ? "Memindai PDF..."
-                        : "Periksa Dokumen"}
-                  </span>
-                </button>
-                {!activeInspection && !isBusyLoading && (
+                    <span>Jalankan pemeriksaan agen</span>
+                  </button>
                   <p
-                    id="run-audit-hint"
+                    id="run-audit-helper"
                     className="text-center text-xs text-[var(--color-muted-foreground)]"
                   >
-                    Pilih file PDF atau sampel untuk mulai memeriksa.
+                    Pemeriksaan tidak mengubah stok atau antrean. Agen akan berhenti sebelum keputusan akhir.
                   </p>
-                )}
-              </div>
-            </section>
-          </div>
+                </div>
+              </section>
+            </div>
+          )}
         </div>
       ) : (
         <div className="press-width press-review space-y-4">
@@ -1601,6 +2108,7 @@ export function AuditWorkspace({
                   {coverSuffix}
                 </span>
               </h1>
+              {isDemoOrder && <span className="press-demo-badge">Data demo</span>}
               {effectiveIsRush &&
                 effectiveDecisions.rushDecision !== "REJECT_RUSH_TO_REGULAR" && (
                 <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-destructive-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--color-destructive-ink)]">
@@ -1960,6 +2468,46 @@ export function AuditWorkspace({
                 )}
 
                 <div className="space-y-4 p-4">
+                  {/* Ringkasan Agen 3-Tier (selalu terlihat di Step 2) */}
+                  <div className="rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface-subtle)] p-3 text-xs">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-[var(--color-foreground)]">
+                          Agen selesai memeriksa PDF
+                        </div>
+                        <p className="mt-0.5 text-[var(--color-muted-foreground)]">
+                          {agentSummaryItems.join(" · ")}
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-[var(--radius-sm)] px-2 py-0.5 text-[11px] font-semibold ${
+                          activeOrder.status === "AWAITING_APPROVAL"
+                            ? "bg-[var(--color-accent-soft)] text-[var(--color-accent-ink)]"
+                            : activeOrder.status === "APPROVED"
+                              ? "bg-[var(--color-success-soft)] text-[var(--color-success-ink)]"
+                              : "bg-[var(--color-muted)] text-[var(--color-secondary)]"
+                        }`}
+                      >
+                        {activeOrder.status === "AWAITING_APPROVAL"
+                          ? "Menunggu persetujuan kasir"
+                          : orderStatusLabel(activeOrder.status)}
+                      </span>
+                    </div>
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] pt-2">
+                      <span className="text-[11px] text-[var(--color-muted-foreground)]">
+                        Agen memeriksa dan menyiapkan keputusan. Kasir tetap menentukan apakah order dijalankan.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onTraceDrawerOpenChange(true)}
+                        className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-2.5 py-1 text-xs font-semibold text-[var(--color-primary)] hover:bg-[var(--color-primary-soft)] lg:min-h-[30px]"
+                      >
+                        <Terminal aria-hidden="true" className="h-3.5 w-3.5" />
+                        Lihat detail proses agen
+                      </button>
+                    </div>
+                  </div>
+
                   {/* Catatan Pelanggan (Baca-saja) */}
                   {activeOrder.customerNote.trim().length > 0 && (
                     <div className="rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2.5 text-xs">
@@ -1985,284 +2533,94 @@ export function AuditWorkspace({
                     </div>
                   )}
 
-                  {/* Daftar Risiko */}
-                  {displayRisks.length > 0 && (
-                    <div className="space-y-2">
-                      {displayRisks.map((risk) => {
-                        const style = getRiskRowStyle(risk.severity);
-                        const RiskIcon = style.Icon;
-                        return (
-                          <div
-                            key={risk.id}
-                            className={`flex items-start gap-2 rounded-[var(--radius-md)] border px-3 py-2 text-xs ${style.container}`}
-                          >
-                            <RiskIcon aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span
-                                  className={`rounded-[var(--radius-sm)] px-2 py-0.5 text-xs font-bold ${style.badge}`}
-                                >
-                                  {style.label}
-                                </span>
-                                <strong className="font-semibold">{risk.title}</strong>
-                              </div>
-                              <p className="mt-1 text-xs leading-relaxed opacity-95">
-                                {risk.detail}
-                              </p>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
+                  {/* Daftar Temuan Agen + Kontrol HitlDecisions Terpasang Langsung */}
+                  {(() => {
+                    let renderedEco = false;
+                    let renderedMargin = false;
+                    let renderedMixed = false;
+                    let renderedRush = false;
+                    let renderedStockBlock = false;
+                    let renderedManualNote = false;
 
-                  {/* Toggle Switch Interaktif */}
-                  {(hasEcoSavingsOption || hasMarginRisk || hasMixedPaper || needsShortStockBlock) && (
-                    <div className="space-y-2">
-                      {hasEcoSavingsOption && (
-                        <label
-                          htmlFor="hitl-convert-eco"
-                          className={`flex min-h-[44px] items-start justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2.5 text-xs transition-colors ${
-                            isLocked ? "opacity-75" : "cursor-pointer hover:bg-[var(--color-muted)]/70"
-                          }`}
-                        >
-                          <span className="flex items-start gap-2.5">
-                            <HitlToggleSwitch
-                              id="hitl-convert-eco"
-                              name="convertAccidentalColorToBw"
-                              disabled={isLocked}
-                              checked={effectiveDecisions.convertAccidentalColorToBw}
-                              onChange={(checked) =>
-                                onDecisionsChange({
-                                  ...decisions,
-                                  convertAccidentalColorToBw: checked,
-                                })
-                              }
-                            />
-                            <span className="leading-snug text-[var(--color-foreground)]">
-                              Cetak{" "}
-                              <strong className="font-semibold tabular-nums">
-                                {displayInspection?.accidentalColorPages ?? 0}
-                              </strong>{" "}
-                              halaman link biru sebagai hitam-putih
-                            </span>
-                          </span>
-                          <strong className="shrink-0 font-bold text-[var(--color-success)] tabular-nums">
-                            -{formatRupiah(potentialEcoSavings)}
-                          </strong>
-                        </label>
-                      )}
+                    const riskCards = displayRisks.map((risk) => {
+                      const style = getRiskRowStyle(risk.severity);
+                      const RiskIcon = style.Icon;
+                      let attachedControl = null;
 
-                      {hasMarginRisk && (
-                        <label
-                          htmlFor="hitl-autoscale"
-                          className={`flex min-h-[44px] items-start justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2.5 text-xs transition-colors ${
-                            isLocked ? "opacity-75" : "cursor-pointer hover:bg-[var(--color-muted)]/70"
-                          }`}
-                        >
-                          <span className="flex items-start gap-2.5">
-                            <HitlToggleSwitch
-                              id="hitl-autoscale"
-                              name="autoScaleNarrowMargin"
-                              disabled={isLocked}
-                              checked={effectiveDecisions.autoScaleNarrowMargin}
-                              onChange={(checked) =>
-                                onDecisionsChange({
-                                  ...decisions,
-                                  autoScaleNarrowMargin: checked,
-                                })
-                              }
-                            />
-                            <span className="leading-snug text-[var(--color-foreground)]">
-                              Kecilkan otomatis <strong className="tabular-nums">94%</strong>{" "}
-                              untuk halaman berisiko terpotong jilid
-                            </span>
-                          </span>
-                          {effectiveDecisions.autoScaleNarrowMargin ? (
-                            <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[var(--color-muted-foreground)]">
-                              <Ruler aria-hidden="true" className="h-3 w-3" />
-                              Aman jilid
-                            </span>
-                          ) : (
-                            <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-destructive-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--color-destructive-ink)]">
-                              <AlertTriangle aria-hidden="true" className="h-3 w-3" />
-                              Risiko terpotong
-                            </span>
-                          )}
-                        </label>
-                      )}
+                      if (risk.code === "ACCIDENTAL_COLOR_SAVINGS" && hasEcoSavingsOption && !renderedEco) {
+                        renderedEco = true;
+                        attachedControl = renderEcoToggleControl();
+                      } else if (risk.code === "NARROW_LEFT_MARGIN" && hasMarginRisk && !renderedMargin) {
+                        renderedMargin = true;
+                        attachedControl = renderMarginToggleControl();
+                      } else if (risk.code === "MIXED_PAPER_SIZE" && hasMixedPaper && !renderedMixed) {
+                        renderedMixed = true;
+                        attachedControl = renderMixedPaperToggleControl();
+                      } else if (risk.code === "RUSH_DEADLINE_CONFLICT" && showRushPanel && !renderedRush) {
+                        renderedRush = true;
+                        attachedControl = renderRushDecisionPanel(true);
+                      } else if (risk.code === "STOCK_INSUFFICIENT" && needsShortStockBlock && !renderedStockBlock) {
+                        renderedStockBlock = true;
+                        attachedControl = renderShortStockAction();
+                      } else if (
+                        risk.code === "UNSUPPORTED_NOTE_DIRECTIVE" &&
+                        activeOrder.status === "AWAITING_APPROVAL" &&
+                        !renderedManualNote
+                      ) {
+                        renderedManualNote = true;
+                        attachedControl = renderManualNoteCheckbox();
+                      }
 
-                      {hasMixedPaper && (
-                        <label
-                          htmlFor="hitl-split-trays"
-                          className={`flex min-h-[44px] items-start justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2.5 text-xs transition-colors ${
-                            isLocked ? "opacity-75" : "cursor-pointer hover:bg-[var(--color-muted)]/70"
-                          }`}
-                        >
-                          <span className="flex items-start gap-2.5">
-                            <HitlToggleSwitch
-                              id="hitl-split-trays"
-                              name="splitPaperTrays"
-                              disabled={isLocked}
-                              checked={effectiveDecisions.splitPaperTrays}
-                              onChange={(checked) =>
-                                onDecisionsChange({
-                                  ...decisions,
-                                  splitPaperTrays: checked,
-                                })
-                              }
-                            />
-                            <span className="leading-snug text-[var(--color-foreground)]">
-                              Pisahkan baki kertas {mixedPaperLabel} di tiket mesin
-                            </span>
-                          </span>
-                          <span className="shrink-0 text-xs font-medium text-[var(--color-muted-foreground)]">
-                            Cegah potong
-                          </span>
-                        </label>
-                      )}
-
-                      {needsShortStockBlock && (
+                      return (
                         <div
-                          role="alert"
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--color-destructive-border)] bg-[var(--color-destructive-surface-subtle)] px-3 py-2.5 text-xs text-[var(--color-destructive-ink-strong)]"
+                          key={risk.id}
+                          className={`flex items-start gap-2 rounded-[var(--radius-md)] border px-3 py-2.5 text-xs ${style.container}`}
                         >
-                          <div className="flex items-start gap-2">
-                            <AlertTriangle
-                              aria-hidden="true"
-                              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-destructive)]"
-                            />
-                            <span>
-                              Stok bahan tidak mencukupi. Restok bahan di tab Stok &amp; Tarif terlebih dahulu atau klik Tahan &amp; Kirim WA.
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={onJumpToInventory}
-                            className="inline-flex min-h-[44px] shrink-0 items-center rounded-[var(--radius-sm)] border border-[var(--color-destructive-border)] bg-[var(--color-card)] px-3 py-1 text-xs font-semibold text-[var(--color-destructive-ink)] hover:bg-[var(--color-destructive-soft)] lg:min-h-[36px]"
-                          >
-                            Buka Tab Stok
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Panel Order Kilat (R2-02: amber/neutral when no conflict, red when conflict) */}
-                  {showRushPanel && (
-                    <div
-                      className={`space-y-2.5 rounded-[var(--radius-md)] border p-3 text-xs ${
-                        rushConflict
-                          ? "border-[var(--color-destructive-border)] bg-[var(--color-destructive-surface-subtle)]"
-                          : "border-[var(--color-accent-border)] bg-[var(--color-accent-soft)]/50"
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div
-                          className={`flex items-center gap-1.5 font-bold ${
-                            rushConflict
-                              ? "text-[var(--color-destructive-ink)]"
-                              : "text-[var(--color-accent-ink)]"
-                          }`}
-                        >
-                          <Clock aria-hidden="true" className="h-3.5 w-3.5" />
-                          {rushConflict
-                            ? "Simulasi konflik order kilat"
-                            : effectiveDecisions.rushDecision === "REJECT_RUSH_TO_REGULAR"
-                              ? "Order dialihkan ke antrean reguler"
-                              : "Pengaturan prioritas order kilat"}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={onJumpToQueue}
-                          className="inline-flex min-h-[44px] items-center text-xs font-semibold text-[var(--color-primary)] underline underline-offset-2 lg:min-h-[28px]"
-                        >
-                          Lihat di Antrean Mesin
-                        </button>
-                      </div>
-
-                      {rushConflict &&
-                      effectiveSchedule?.impactedOrders &&
-                      effectiveSchedule.impactedOrders.length > 0 ? (
-                        <ul className="space-y-1.5">
-                          {effectiveSchedule.impactedOrders.map((imp) => (
-                            <li
-                              key={imp.orderId}
-                              className="rounded-[var(--radius-sm)] border border-[var(--color-destructive-border)] bg-[var(--color-card)] px-2.5 py-1.5 text-[var(--color-destructive-ink-strong)] tabular-nums"
-                            >
-                              <strong className="mono">{imp.orderCode}</strong> a.n.{" "}
-                              <strong>{imp.customerName}</strong> telat{" "}
-                              <strong>{imp.delayMinutes} menit</strong> dari deadline{" "}
-                              {formatTimeWib(imp.deadlineAt)} (estimasi baru{" "}
-                              {formatTimeWib(imp.newEndAt)} WIB)
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p className="text-xs text-[var(--color-secondary)]">
-                          {effectiveDecisions.rushDecision === "REJECT_RUSH_TO_REGULAR"
-                            ? "Biaya kilat dihapus dan order dijadwalkan reguler tanpa menggeser antrean eksisting."
-                            : "Order ini ditandai prioritas kilat. Pastikan keputusan antrean sebelum mencetak."}
-                        </p>
-                      )}
-
-                      <div className="grid grid-cols-1 gap-1.5">
-                        {(
-                          [
-                            {
-                              value: "ACCEPT_AND_PREEMPT" as RushDecision,
-                              label: "Terima & geser antrean",
-                              desc: "Dahulukan order ini di depan antrean dan tandai order terdampak.",
-                            },
-                            {
-                              value: "REJECT_RUSH_TO_REGULAR" as RushDecision,
-                              label: "Tolak kilat (masuk reguler)",
-                              desc: "Jaga deadline order lain dan hapus biaya kilat.",
-                            },
-                            {
-                              value: "HOLD_AND_WA" as RushDecision,
-                              label: "Tahan order & konfirmasi WA",
-                              desc: "Jangan ubah antrean/stok, kirim opsi jadwal lewat WA.",
-                            },
-                          ] as const
-                        ).map((opt) => (
-                          <label
-                            key={opt.value}
-                            htmlFor={`rush-decision-${opt.value}`}
-                            className={`flex min-h-[44px] items-start gap-2 rounded-[var(--radius-sm)] border px-2.5 py-2 transition-colors ${
-                              effectiveDecisions.rushDecision === opt.value
-                                ? "border-[var(--color-primary)] bg-[var(--color-card)]"
-                                : "border-[var(--color-border)] bg-[var(--color-card)]/70"
-                            } ${isLocked ? "opacity-75" : "cursor-pointer"}`}
-                          >
-                            <input
-                              id={`rush-decision-${opt.value}`}
-                              type="radio"
-                              name="rushDecision"
-                              value={opt.value}
-                              disabled={isLocked}
-                              checked={effectiveDecisions.rushDecision === opt.value}
-                              onChange={() =>
-                                onDecisionsChange({
-                                  ...decisions,
-                                  rushDecision: opt.value,
-                                })
-                              }
-                              className="mt-0.5 accent-[var(--color-primary)]"
-                            />
-                            <span>
-                              <strong className="block font-semibold text-[var(--color-foreground)]">
-                                {opt.label}
-                              </strong>
-                              <span className="text-xs text-[var(--color-muted-foreground)]">
-                                {opt.desc}
+                          <RiskIcon aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`rounded-[var(--radius-sm)] px-2 py-0.5 text-xs font-bold ${style.badge}`}
+                              >
+                                {style.label}
                               </span>
-                            </span>
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+                              <strong className="font-semibold">{risk.title}</strong>
+                            </div>
+                            <p className="mt-1 text-xs leading-relaxed opacity-95">
+                              {risk.detail}
+                            </p>
+                            {attachedControl}
+                          </div>
+                        </div>
+                      );
+                    });
+
+                    const showFallbackEco = hasEcoSavingsOption && !renderedEco;
+                    const showFallbackMargin = hasMarginRisk && !renderedMargin;
+                    const showFallbackMixed = hasMixedPaper && !renderedMixed;
+                    const showFallbackRush = showRushPanel && !renderedRush;
+                    const showFallbackStock = needsShortStockBlock && !renderedStockBlock;
+                    const showFallbackManual =
+                      hasUnsupportedDirective &&
+                      activeOrder.status === "AWAITING_APPROVAL" &&
+                      !renderedManualNote;
+
+                    return (
+                      <>
+                        {displayRisks.length > 0 && <div className="space-y-2">{riskCards}</div>}
+                        {(showFallbackEco || showFallbackMargin || showFallbackMixed || showFallbackStock) && (
+                          <div className="space-y-2">
+                            {showFallbackEco && renderEcoToggleControl()}
+                            {showFallbackMargin && renderMarginToggleControl()}
+                            {showFallbackMixed && renderMixedPaperToggleControl()}
+                            {showFallbackStock && renderShortStockAction()}
+                          </div>
+                        )}
+                        {showFallbackRush && renderRushDecisionPanel(false)}
+                        {showFallbackManual && renderManualNoteCheckbox()}
+                      </>
+                    );
+                  })()}
 
                   {/* Alasan Override Operator */}
                   <label htmlFor="hitl-override-reason" className="block">
@@ -2285,25 +2643,6 @@ export function AuditWorkspace({
                       className="mt-1 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] disabled:bg-[var(--color-background)] disabled:text-[var(--color-muted-foreground)] lg:min-h-[36px] lg:text-xs"
                     />
                   </label>
-
-                  {/* R2-04: Mandatory manual confirmation for UNSUPPORTED_NOTE_DIRECTIVE */}
-                  {hasUnsupportedDirective && activeOrder.status === "AWAITING_APPROVAL" && (
-                    <label
-                      htmlFor="manual-note-check"
-                      className="flex min-h-[44px] cursor-pointer items-start gap-2.5 rounded-[var(--radius-md)] border border-[var(--color-accent-border)] bg-[var(--color-accent-soft)] px-3 py-2.5 text-xs font-medium text-[var(--color-accent-ink)]"
-                    >
-                      <input
-                        id="manual-note-check"
-                        type="checkbox"
-                        checked={manualNoteChecked}
-                        onChange={(e) => setManualNoteChecked(e.target.checked)}
-                        className="mt-0.5 accent-[var(--color-primary)]"
-                      />
-                      <span>
-                        Saya sudah mengecek catatan khusus pelanggan secara manual.
-                      </span>
-                    </label>
-                  )}
 
                   {/* F-4: Sticky bottom summary + CTA tray for 1280x720 desktop */}
                   <div className="press-totals space-y-3 rounded-[var(--radius-md)] bg-[var(--color-muted)] p-3.5 lg:sticky lg:bottom-0 lg:z-10 lg:border lg:border-[var(--color-border)] lg:bg-[var(--color-card)]">
@@ -2421,73 +2760,83 @@ export function AuditWorkspace({
                       </div>
                     </div>
 
-                    {/* Desktop Action Buttons inside sticky tray */}
+                    {/* Desktop Approval Gate inside sticky tray */}
                     {activeOrder.status === "AWAITING_APPROVAL" && (
-                      showRushPanel ? (
-                        <div className="hidden pt-1 lg:flex">
-                          <button
-                            type="button"
-                            disabled={
-                              isCommitting ||
-                              (effectiveDecisions.rushDecision !== "HOLD_AND_WA" &&
-                                (needsShortStockBlock || needsManualNoteCheck))
-                            }
-                            onClick={
-                              effectiveDecisions.rushDecision === "HOLD_AND_WA"
-                                ? onHold
-                                : onApprove
-                            }
-                            className={`inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-[var(--radius-md)] px-4 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                              effectiveDecisions.rushDecision === "HOLD_AND_WA"
-                                ? "border border-[var(--color-accent)] bg-[var(--color-accent-soft)] text-[var(--color-accent-ink)] hover:opacity-90"
-                                : "bg-[var(--color-primary)] text-white hover:bg-[var(--color-primary-hover)]"
-                            }`}
-                          >
-                            {effectiveDecisions.rushDecision === "HOLD_AND_WA" ? (
+                      <div className="hidden space-y-2 border-t border-[var(--color-border)] pt-2.5 lg:block">
+                        <div>
+                          <div className="text-xs font-bold text-[var(--color-foreground)]">
+                            Keputusan kasir
+                          </div>
+                          <p className="mt-0.5 text-[11px] leading-snug text-[var(--color-muted-foreground)]">
+                            Agen sudah menyiapkan rekomendasi. Tidak ada stok, antrean, tiket, atau pesan pelanggan yang diubah sebelum tombol di bawah dipilih.
+                          </p>
+                        </div>
+                        {showRushPanel ? (
+                          <div className="flex">
+                            <button
+                              type="button"
+                              disabled={
+                                isCommitting ||
+                                (effectiveDecisions.rushDecision !== "HOLD_AND_WA" &&
+                                  (needsShortStockBlock || needsManualNoteCheck))
+                              }
+                              onClick={
+                                effectiveDecisions.rushDecision === "HOLD_AND_WA"
+                                  ? onHold
+                                  : onApprove
+                              }
+                              className={`inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-[var(--radius-md)] px-4 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                                effectiveDecisions.rushDecision === "HOLD_AND_WA"
+                                  ? "border border-[var(--color-accent)] bg-[var(--color-accent-soft)] text-[var(--color-accent-ink)] hover:opacity-90"
+                                  : "bg-[var(--color-primary)] text-white hover:bg-[var(--color-primary-hover)]"
+                              }`}
+                            >
+                              {effectiveDecisions.rushDecision === "HOLD_AND_WA" ? (
+                                <MessageSquare aria-hidden="true" className="h-3.5 w-3.5" />
+                              ) : (
+                                <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5" />
+                              )}
+                              {isCommitting
+                                ? "Memproses..."
+                                : effectiveDecisions.rushDecision === "HOLD_AND_WA"
+                                  ? "Tahan & kirim opsi lewat WA"
+                                  : effectiveDecisions.rushDecision === "REJECT_RUSH_TO_REGULAR"
+                                    ? "Setujui Reguler & Terbitkan Tiket"
+                                    : "Setujui Kilat & Terbitkan Tiket"}
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={isCommitting}
+                              onClick={onHold}
+                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] disabled:opacity-50"
+                            >
                               <MessageSquare aria-hidden="true" className="h-3.5 w-3.5" />
-                            ) : (
+                              {isCommitting ? "Memproses..." : "Tahan & kirim opsi lewat WA"}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isCommitting || needsShortStockBlock || needsManualNoteCheck}
+                              title={
+                                needsShortStockBlock
+                                  ? "Stok bahan tidak mencukupi, restok terlebih dahulu atau tahan via WA"
+                                  : needsManualNoteCheck
+                                    ? "Centang konfirmasi catatan khusus terlebih dahulu"
+                                    : undefined
+                              }
+                              onClick={onApprove}
+                              className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--color-primary)] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--color-primary-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                            >
                               <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5" />
-                            )}
-                            {isCommitting
-                              ? "Memproses..."
-                              : effectiveDecisions.rushDecision === "HOLD_AND_WA"
-                                ? "Tahan Order & Siapkan Pesan WA"
-                                : effectiveDecisions.rushDecision === "REJECT_RUSH_TO_REGULAR"
-                                  ? "Setujui Reguler & Terbitkan Tiket"
-                                  : "Setujui Kilat & Terbitkan Tiket"}
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="hidden items-center justify-end gap-3 pt-1 lg:flex">
-                          <button
-                            type="button"
-                            disabled={isCommitting}
-                            onClick={onHold}
-                            className="inline-flex min-h-[40px] items-center gap-2 rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-4 py-2 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] disabled:opacity-50"
-                          >
-                            <MessageSquare aria-hidden="true" className="h-3.5 w-3.5" />
-                            {isCommitting ? "Memproses..." : "Tahan & Kirim WA"}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isCommitting || needsShortStockBlock || needsManualNoteCheck}
-                            title={
-                              needsShortStockBlock
-                                ? "Stok bahan tidak mencukupi, restok terlebih dahulu atau tahan via WA"
-                                : needsManualNoteCheck
-                                  ? "Centang konfirmasi catatan khusus terlebih dahulu"
-                                  : undefined
-                            }
-                            onClick={onApprove}
-                            className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--color-primary)] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--color-primary-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5" />
-                            {isCommitting
-                              ? "Menerbitkan tiket..."
-                              : "Setujui & Terbitkan Tiket"}
-                          </button>
-                        </div>
-                      )
+                              {isCommitting
+                                ? "Menerbitkan tiket..."
+                                : "Setujui & Terbitkan Tiket"}
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
 
@@ -2507,11 +2856,16 @@ export function AuditWorkspace({
 
                   {activeOrder.status === "APPROVED" && (
                     <div className="flex flex-col gap-2.5 rounded-[var(--radius-md)] border border-[var(--color-success-border)] bg-[var(--color-success-soft)] p-3 text-xs text-[var(--color-success-ink-strong)]">
-                      <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
-                        <span className="flex items-center gap-2">
-                          <CheckCircle2 aria-hidden="true" className="h-4 w-4 shrink-0" />
-                          Order disetujui. Stok &amp; antrean telah diperbarui.
-                        </span>
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-2 font-bold">
+                            <CheckCircle2 aria-hidden="true" className="h-4 w-4 shrink-0" />
+                            <span>Tiket {activeOrder.orderCode} berhasil dibuat</span>
+                          </div>
+                          <p className="text-[11px] opacity-90">
+                            Antrean dan stok telah diperbarui. Unduh tiket kerja PDF dan siapkan pesan WhatsApp bila diperlukan.
+                          </p>
+                        </div>
                         <select
                           aria-label="Status pembayaran order"
                           value={activeOrder.paymentStatus ?? "UNPAID"}
@@ -2528,6 +2882,7 @@ export function AuditWorkspace({
                           <option value="PAID">{paymentStatusLabel("PAID")}</option>
                         </select>
                       </div>
+
                       <div className="flex flex-wrap items-center gap-2">
                         <a
                           href={`/api/orders/${activeOrder.id}/ticket`}
@@ -2537,6 +2892,38 @@ export function AuditWorkspace({
                           <Download aria-hidden="true" className="h-3.5 w-3.5" />
                           Unduh Tiket Kerja PDF
                         </a>
+                        {latestWaHref && (
+                          <a
+                            href={latestWaHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-success-border)] bg-[var(--color-card)] px-3.5 py-1.5 text-xs font-semibold text-[var(--color-success-ink)] transition-colors hover:bg-[var(--color-success-surface-subtle)] lg:min-h-[34px]"
+                          >
+                            <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
+                            Kirim WA
+                          </a>
+                        )}
+                        {latestWa && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void handleCopyWa(latestWa.messageBody);
+                            }}
+                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3.5 py-1.5 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] lg:min-h-[34px]"
+                          >
+                            {waCopied ? (
+                              <>
+                                <Check aria-hidden="true" className="h-3.5 w-3.5 text-[var(--color-success)]" />
+                                <span>Tersalin</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+                                <span>Salin pesan</span>
+                              </>
+                            )}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => onPrintReceipt(activeOrder)}
@@ -2552,9 +2939,21 @@ export function AuditWorkspace({
                             className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-success-border)] bg-[var(--color-card)] px-3.5 py-1.5 text-xs font-semibold text-[var(--color-success-ink)] transition-colors hover:bg-[var(--color-success-surface-subtle)] lg:min-h-[34px]"
                           >
                             <MessageSquare aria-hidden="true" className="h-3.5 w-3.5" />
-                            Lihat pratinjau WA
+                            Pratinjau WA
                           </button>
                         )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 border-t border-[var(--color-success-border)] pt-2 text-[11px]">
+                        <span className="font-semibold">Status WA:</span>
+                        <span className="rounded-[var(--radius-sm)] bg-[var(--color-card)] px-2 py-0.5 font-semibold text-[var(--color-secondary)]">
+                          {latestWaDigits
+                            ? `${latestWaStatusLabel} · Simulasi lokal`
+                            : "Draft WA siap, tanpa nomor WhatsApp"}
+                        </span>
+                        <span role="status" aria-live="polite" className="sr-only">
+                          {waCopied ? "Pesan disalin" : ""}
+                        </span>
                       </div>
                     </div>
                   )}

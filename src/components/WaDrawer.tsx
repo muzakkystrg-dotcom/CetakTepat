@@ -46,6 +46,11 @@ export function WaDrawer({ notification, onClose }: WaDrawerProps) {
   const waMeHref = waDigits
     ? `https://wa.me/${waDigits}?text=${encodeURIComponent(notification.messageBody)}`
     : null;
+  const statusLabel = !waDigits
+    ? "Draft WA siap, tanpa nomor WhatsApp"
+    : notification.webhookStatus === "INVALID_PHONE"
+      ? webhookStatusLabel(notification.webhookStatus)
+      : "Siap dibuka lewat wa.me";
 
   const handleCopy = async () => {
     let ok = false;
@@ -152,14 +157,20 @@ export function WaDrawer({ notification, onClose }: WaDrawerProps) {
             {waDigits ? (
               <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-success-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-success-ink)]">
                 <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
-                {webhookStatusLabel(notification.webhookStatus)}
+                {statusLabel}
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--color-muted)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-secondary)]">
-                Draft lokal (tanpa nomor WA)
+                Draft WA siap, tanpa nomor WhatsApp
               </span>
             )}
           </div>
+          {waDigits && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--color-muted-foreground)]">Mode layanan</span>
+              <span className="font-medium text-[var(--color-secondary)]">Simulasi lokal</span>
+            </div>
+          )}
           <div className="flex items-center justify-between gap-2">
             <span className="text-[var(--color-muted-foreground)]">Waktu kirim</span>
             <span className="text-[var(--color-foreground)] tabular-nums">

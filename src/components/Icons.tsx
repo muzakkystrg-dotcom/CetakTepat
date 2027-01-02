@@ -7,6 +7,7 @@ export {
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
   Cpu,
   Download,
   ExternalLink,
