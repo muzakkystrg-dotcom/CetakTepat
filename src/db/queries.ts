@@ -60,14 +60,14 @@ export function hashQueueState(
 ): string {
   const canonical = JSON.stringify({
     r: revision,
-    j: [...jobs]
-      .sort((a, b) => a.id.localeCompare(b.id))
+    j: jobs
+      .toSorted((a, b) => a.id.localeCompare(b.id))
       .map((j) => [j.id, j.orderId, j.machineType, j.startAt, j.endAt, j.status, j.isDelayed ? 1 : 0]),
-    i: [...inventory]
-      .sort((a, b) => a.sku.localeCompare(b.sku))
+    i: inventory
+      .toSorted((a, b) => a.sku.localeCompare(b.sku))
       .map((i) => [i.sku, i.stockQty]),
-    p: [...pricing]
-      .sort((a, b) => a.ruleKey.localeCompare(b.ruleKey))
+    p: pricing
+      .toSorted((a, b) => a.ruleKey.localeCompare(b.ruleKey))
       .map((p) => [p.ruleKey, p.unitPrice]),
   });
 

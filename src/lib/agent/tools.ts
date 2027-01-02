@@ -1087,7 +1087,7 @@ export async function commitOrderAndDispatch(
     getCurrentRevision(workspaceId),
   ]);
 
-  const sortedPages = [...pageRows].sort((a, b) => a.pageNumber - b.pageNumber);
+  const sortedPages = pageRows.toSorted((a, b) => a.pageNumber - b.pageNumber);
   const inspection = buildInspectionFromOrderPages(orderRow.fileName, sortedPages);
   const bindingType = orderRow.bindingType as BindingType;
   const coverColor = orderRow.coverColor as CoverColor;

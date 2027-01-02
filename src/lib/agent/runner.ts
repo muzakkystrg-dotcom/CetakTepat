@@ -167,7 +167,7 @@ async function buildConflictPayload(params: {
       db.select().from(machineJobs).where(eq(machineJobs.workspaceId, workspaceId)),
     ]);
 
-  const sortedPages = [...pageRows].sort((a, b) => a.pageNumber - b.pageNumber);
+  const sortedPages = pageRows.toSorted((a, b) => a.pageNumber - b.pageNumber);
   const inspection = buildInspectionFromOrderPages(orderRow.fileName, sortedPages);
   const bindingType = orderRow.bindingType as BindingType;
   const coverColor = orderRow.coverColor as CoverColor;
@@ -515,8 +515,8 @@ export async function runAuditAgent(
   });
   const activePlan =
     effectiveRush && schedule.rushPlan ? schedule.rushPlan : schedule.regularPlan;
-  const planSummary = [...activePlan]
-    .sort((a, b) => Date.parse(a.startAt) - Date.parse(b.startAt))
+  const planSummary = activePlan
+    .toSorted((a, b) => Date.parse(a.startAt) - Date.parse(b.startAt))
     .map((p) => `${p.machineType.replace("_STATION", "").replace("_PRINTER", "")} ${p.estimatedMinutes}m`)
     .join(" -> ");
   pushTrace(
@@ -880,7 +880,7 @@ export async function holdOrder(
   nowDate.setSeconds(0, 0);
   const nowIso = nowDate.toISOString();
 
-  const sortedPages = [...pageRows].sort((a, b) => a.pageNumber - b.pageNumber);
+  const sortedPages = pageRows.toSorted((a, b) => a.pageNumber - b.pageNumber);
   const inspection = buildInspectionFromOrderPages(orderRow.fileName, sortedPages);
   const bindingType = orderRow.bindingType as BindingType;
   const coverColor = orderRow.coverColor as CoverColor;

@@ -21,10 +21,8 @@ let writeLockChain: Promise<void> = Promise.resolve();
 
 function withLocalWriteLock<T>(fn: () => Promise<T>): Promise<T> {
   const prev = writeLockChain;
-  let release!: () => void;
-  writeLockChain = new Promise<void>((resolveLock) => {
-    release = resolveLock;
-  });
+  const { promise, resolve: release } = Promise.withResolvers<void>();
+  writeLockChain = promise;
   return prev.then(fn).finally(() => release());
 }
 
