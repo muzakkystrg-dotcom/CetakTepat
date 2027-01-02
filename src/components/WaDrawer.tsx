@@ -48,13 +48,10 @@ export function WaDrawer({ notification, onClose }: WaDrawerProps) {
     : null;
 
   const handleCopy = async () => {
-    setCopied(true);
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-    }
-    copyTimerRef.current = window.setTimeout(() => setCopied(false), 2000);
+    let ok = false;
     try {
       await navigator.clipboard.writeText(notification.messageBody);
+      ok = true;
     } catch {
       const textarea = document.createElement("textarea");
       textarea.value = notification.messageBody;
@@ -63,9 +60,20 @@ export function WaDrawer({ notification, onClose }: WaDrawerProps) {
       textarea.style.opacity = "0";
       document.body.appendChild(textarea);
       textarea.select();
-      document.execCommand("copy");
-      document.body.removeChild(textarea);
+      try {
+        ok = document.execCommand("copy");
+      } catch {
+        ok = false;
+      } finally {
+        document.body.removeChild(textarea);
+      }
     }
+    if (!ok) return;
+    setCopied(true);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => setCopied(false), 2000);
   };
 
   return (
@@ -206,15 +214,18 @@ export function WaDrawer({ notification, onClose }: WaDrawerProps) {
               {copied ? (
                 <>
                   <Check aria-hidden="true" className="h-3.5 w-3.5 text-[var(--color-success)]" />
-                  <span aria-live="polite">Tersalin</span>
+                  <span>Tersalin</span>
                 </>
               ) : (
                 <>
                   <Copy aria-hidden="true" className="h-3.5 w-3.5" />
-                  <span aria-live="polite">Salin pesan</span>
+                  <span>Salin pesan</span>
                 </>
               )}
             </button>
+            <span role="status" aria-live="polite" className="sr-only">
+              {copied ? "Pesan disalin" : ""}
+            </span>
             {waMeHref && (
               <a
                 href={waMeHref}

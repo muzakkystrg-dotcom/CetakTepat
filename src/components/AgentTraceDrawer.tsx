@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { PIPELINE_STEPS } from "@/lib/constants";
 import { formatDurationMs } from "@/lib/format";
 import type { AgentTraceRecord, OrderWithDetails, TracePhase } from "@/lib/types";
@@ -115,7 +116,7 @@ export function AgentTraceDrawer({
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  return (
+  const drawerContent = (
     <div
       className="fixed inset-0 z-50 flex justify-end"
       style={{ backgroundColor: "var(--color-overlay-backdrop)" }}
@@ -372,4 +373,8 @@ export function AgentTraceDrawer({
       </div>
     </div>
   );
+
+  return typeof document !== "undefined"
+    ? createPortal(drawerContent, document.body)
+    : drawerContent;
 }

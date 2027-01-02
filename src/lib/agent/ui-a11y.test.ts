@@ -6,6 +6,8 @@ import React, { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AuditWorkspace } from "../../components/AuditWorkspace";
 import type { AuditFormState } from "../../components/AuditWorkspace";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
+import { InventoryAndLogs } from "../../components/InventoryAndLogs";
 import { Topbar } from "../../components/Topbar";
 import type {
   HitlDecisions,
@@ -268,4 +270,182 @@ test("receipt-only print CSS hides surrounding UI only while mounted", () => {
   assert.ok(app.includes('printingOrder ? " print-receipt-active" : ""'), "class is conditional on mounted receipt");
   assert.ok(app.includes('className="print-receipt-only hidden font-sans text-xs"'));
   assert.ok(!/\.print-receipt-only\s*\{\s*display:\s*none/.test(css), "receipt hidden on screen only via utility class");
+});
+
+test("UX-02: Step 2 h1 order ticket is visible on all viewports and focusable programmatically", () => {
+  const html = renderAudit({
+    activeOrder: makeOrder(),
+    activeInspection: INSPECTION,
+  });
+  const ticketMatch = html.match(/<div class="press-order-ticket[^"]*"/);
+  assert.ok(ticketMatch, "order ticket wrapper exists");
+  assert.ok(!ticketMatch[0].includes("hidden lg:flex"), "order ticket must not hide h1 below lg");
+  assert.ok(ticketMatch[0].includes("flex"), "order ticket uses flex layout");
+  assert.ok(/<h1[^>]*tabindex="-1"/i.test(html), "Step 2 h1 supports programmatic focus");
+});
+
+test("UX-05: tablists use roving tabIndex and support arrow key navigation", () => {
+  const reviewHtml = renderAudit({
+    activeOrder: makeOrder(),
+    activeInspection: INSPECTION,
+  });
+  const mobileTablist = reviewHtml.match(/aria-label="Tampilan pemeriksaan mobile"[\s\S]*?<\/div>/);
+  assert.ok(mobileTablist, "mobile Step 2 tablist exists");
+  assert.ok(mobileTablist[0].includes('tabindex="0"'), "active tab has tabindex=0");
+  assert.ok(mobileTablist[0].includes('tabindex="-1"'), "inactive tabs have tabindex=-1");
+
+  const invHtml = renderToStaticMarkup(
+    createElement(InventoryAndLogs, {
+      inventory: [
+        {
+          id: "inv1",
+          sku: "KERTAS_A4",
+          name: "Kertas HVS A4 80gsm",
+          category: "PAPER",
+          unit: "lembar",
+          stockQty: 500,
+          lowStockThreshold: 100,
+        },
+        {
+          id: "inv2",
+          sku: "COVER_BIRU",
+          name: "Soft Cover Biru",
+          category: "COVER",
+          unit: "lembar",
+          stockQty: 30,
+          lowStockThreshold: 10,
+        },
+      ],
+      pricingRules: [],
+      orders: [],
+      waNotifications: [],
+      onRestock: asyncNoop,
+      onUpdateThreshold: async () => true,
+      onUpdatePrice: async () => true,
+      onUpdatePaymentStatus: asyncNoop,
+      onPrintReceipt: noop,
+      onOpenWa: noop,
+      onSelectOrder: noop,
+      onOpenAudit: noop,
+    }),
+  );
+  const subTablist = invHtml.match(/aria-label="Sub-halaman stok dan riwayat"[\s\S]*?<\/div>/);
+  assert.ok(subTablist, "inventory sub-tablist exists");
+  assert.ok(subTablist[0].includes('tabindex="0"'));
+  assert.ok(subTablist[0].includes('tabindex="-1"'));
+
+  const auditSrc = read("components/AuditWorkspace.tsx");
+  const invSrc = read("components/InventoryAndLogs.tsx");
+  for (const src of [auditSrc, invSrc]) {
+    assert.ok(src.includes("ArrowRight") && src.includes("ArrowLeft") && src.includes("Home") && src.includes("End"));
+  }
+});
+
+test("UX-06: ConfirmDialog renders contextual busyLabel instead of hardcoded Mereset...", () => {
+  const holdHtml = renderToStaticMarkup(
+    createElement(ConfirmDialog, {
+      isOpen: true,
+      title: "Tahan order?",
+      description: "Desc",
+      confirmLabel: "Tahan & Siapkan WA",
+      busyLabel: "Menahan...",
+      isBusy: true,
+      onConfirm: noop,
+      onClose: noop,
+    }),
+  );
+  assert.ok(holdHtml.includes("Menahan..."));
+  assert.ok(!holdHtml.includes("Mereset..."));
+
+  const cancelHtml = renderToStaticMarkup(
+    createElement(ConfirmDialog, {
+      isOpen: true,
+      title: "Batalkan order?",
+      description: "Desc",
+      confirmLabel: "Batalkan Order",
+      busyLabel: "Membatalkan...",
+      isBusy: true,
+      onConfirm: noop,
+      onClose: noop,
+    }),
+  );
+  assert.ok(cancelHtml.includes("Membatalkan..."));
+  assert.ok(!cancelHtml.includes("Mereset..."));
+
+  const resetHtml = renderToStaticMarkup(
+    createElement(ConfirmDialog, {
+      isOpen: true,
+      title: "Reset demo?",
+      description: "Desc",
+      confirmLabel: "Reset Data Demo",
+      busyLabel: "Mereset...",
+      confirmIcon: "reset",
+      isBusy: true,
+      onConfirm: noop,
+      onClose: noop,
+    }),
+  );
+  assert.ok(resetHtml.includes("Mereset..."));
+});
+
+test("UX-07 and UX-09: switch role, unique Min labels, Terapkan button, pending verbs, and WaDrawer live region", () => {
+  const reviewHtml = renderAudit({
+    activeOrder: makeOrder({ status: "AWAITING_APPROVAL" }),
+    activeInspection: {
+      ...INSPECTION,
+      accidentalColorPages: 2,
+      marginRiskPages: [1],
+      hasMixedPaperSizes: true,
+      paperSizes: ["A4", "F4"],
+    },
+  });
+  assert.ok(reviewHtml.includes('role="switch"'), "HITL toggles expose role=switch");
+
+  const invHtml = renderToStaticMarkup(
+    createElement(InventoryAndLogs, {
+      inventory: [
+        {
+          id: "inv1",
+          sku: "KERTAS_A4",
+          name: "Kertas HVS A4 80gsm",
+          category: "PAPER",
+          unit: "lembar",
+          stockQty: 500,
+          lowStockThreshold: 100,
+        },
+        {
+          id: "inv2",
+          sku: "COVER_BIRU",
+          name: "Soft Cover Biru",
+          category: "COVER",
+          unit: "lembar",
+          stockQty: 30,
+          lowStockThreshold: 10,
+        },
+      ],
+      pricingRules: [],
+      orders: [],
+      waNotifications: [],
+      onRestock: asyncNoop,
+      onUpdateThreshold: async () => true,
+      onUpdatePrice: async () => true,
+      onUpdatePaymentStatus: asyncNoop,
+      onPrintReceipt: noop,
+      onOpenWa: noop,
+      onSelectOrder: noop,
+      onOpenAudit: noop,
+    }),
+  );
+  const a4Matches = invHtml.match(/aria-label="Batas minimum Kertas HVS A4 80gsm"/g) ?? [];
+  const coverMatches = invHtml.match(/aria-label="Batas minimum Soft Cover Biru"/g) ?? [];
+  assert.equal(a4Matches.length, 2, "mobile and desktop A4 Min inputs have unique aria-label");
+  assert.equal(coverMatches.length, 2, "mobile and desktop Cover Min inputs have unique aria-label");
+  assert.ok(!/>\s*OK\s*</.test(invHtml), "desktop stock button uses Terapkan, not OK");
+  assert.ok(invHtml.includes("Terapkan"));
+
+  assert.ok(!read("components/QueueBoard.tsx").includes('? "..." :'));
+  assert.ok(!read("components/InventoryAndLogs.tsx").includes('? "..." :'));
+  const waSrc = read("components/WaDrawer.tsx");
+  assert.ok(waSrc.includes('role="status" aria-live="polite" className="sr-only"'));
+  assert.ok(waSrc.includes("if (!ok) return;\n    setCopied(true);"));
 });

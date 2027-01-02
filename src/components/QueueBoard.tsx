@@ -156,7 +156,7 @@ export function QueueBoard({
     <div className="press-width press-queue">
       <div className="press-heading">
         <div>
-          <h1>Antrean mesin</h1>
+          <h1>Antrean Mesin</h1>
           <p>Jilid bisa dimulai setelah semua halaman order selesai dicetak.</p>
         </div>
 
@@ -301,11 +301,11 @@ export function QueueBoard({
                         title={`${job.orderCode ?? job.orderId} · ${job.customerName ?? ""} · ${formatTimeWib(job.startAt)} - ${formatTimeWib(job.endAt)} WIB (${job.estimatedMinutes} mnt)${job.isDelayed ? " [TELAT]" : ""}`}
                         aria-label={`${job.orderCode ?? parentOrder?.orderCode ?? "Job"} ${formatTimeWib(job.startAt)} - ${formatTimeWib(job.endAt)} WIB`}
                         style={{
-                          left: `${leftPct}%`,
+                          left: `min(${leftPct}%, calc(100% - 44px))`,
                           width: `${widthPct}%`,
                           backgroundColor: bg,
                         }}
-                        className="absolute top-0 flex h-11 items-center justify-center gap-1.5 overflow-hidden rounded-[var(--radius-sm)] border-r border-white/60 px-1.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90 lg:top-1.5 lg:h-8"
+                        className="absolute top-0 flex h-11 min-w-[44px] items-center justify-center gap-1.5 overflow-hidden rounded-[var(--radius-sm)] border-r border-white/60 px-1.5 text-[11px] font-semibold text-white transition-opacity hover:z-10 hover:opacity-90 focus-visible:z-10 lg:top-1.5 lg:h-8"
                       >
                         {showCode && (
                           <span className="mono truncate">
@@ -495,7 +495,7 @@ export function QueueBoard({
                                 className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-primary)] bg-[var(--color-card)] px-3 py-1.5 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary-soft)] disabled:cursor-not-allowed disabled:opacity-50 lg:min-h-[32px]"
                               >
                                 <Play aria-hidden="true" className="h-3.5 w-3.5" />
-                                {updatingJobId === job.id ? "..." : col.type === "BINDING_STATION" ? "Mulai jilid" : "Mulai cetak"}
+                                {updatingJobId === job.id ? "Memulai..." : col.type === "BINDING_STATION" ? "Mulai jilid" : "Mulai cetak"}
                               </button>
                             )}
                             {job.status === "IN_PROGRESS" && (
@@ -508,7 +508,7 @@ export function QueueBoard({
                                 className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--color-success)] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:opacity-90 disabled:opacity-50 lg:min-h-[32px]"
                               >
                                 <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5" />
-                                {updatingJobId === job.id ? "..." : "Tandai Selesai"}
+                                {updatingJobId === job.id ? "Menyelesaikan..." : "Tandai selesai"}
                               </button>
                             )}
                           </div>

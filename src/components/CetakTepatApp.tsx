@@ -35,7 +35,7 @@ import {
 } from "./AuditWorkspace";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { AlertTriangle, CheckCircle2, Info, X } from "./Icons";
-import { InventoryAndLogs } from "./InventoryAndLogs";
+import { InventoryAndLogs, type InventorySubTab } from "./InventoryAndLogs";
 import { PagePreviewModal } from "./PagePreviewModal";
 import { QueueBoard } from "./QueueBoard";
 import { Topbar, type ActiveTab } from "./Topbar";
@@ -143,10 +143,21 @@ function parseTabParam(raw: string | null): ActiveTab {
   return "audit";
 }
 
-function buildUrlSearch(tab: ActiveTab, orderId: string | null): string {
+function parseInventoryViewParam(raw: string | null): InventorySubTab {
+  return raw === "history" ? "history_wa" : "stock_pricing";
+}
+
+function buildUrlSearch(
+  tab: ActiveTab,
+  orderId: string | null,
+  inventorySubTab: InventorySubTab = "stock_pricing",
+): string {
   const params = new URLSearchParams();
   if (tab !== "audit") params.set("tab", tab);
   if (tab === "audit" && orderId) params.set("order", orderId);
+  if (tab === "inventory" && inventorySubTab === "history_wa") {
+    params.set("view", "history");
+  }
   const query = params.toString();
   return query ? `?${query}` : window.location.pathname;
 }
@@ -220,6 +231,7 @@ export function CetakTepatApp() {
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("audit");
+  const [inventorySubTab, setInventorySubTab] = useState<InventorySubTab>("stock_pricing");
   const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
   const [activeInspection, setActiveInspection] = useState<PdfInspectionResult | null>(null);
   const [activePdfBytes, setActivePdfBytes] = useState<Uint8Array | null>(null);
@@ -268,31 +280,44 @@ export function CetakTepatApp() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  const navigate = useCallback((tab: ActiveTab, orderId: string | null, replace = false) => {
-    setActiveTab(tab);
-    setActiveOrderId(orderId);
-    setToast((curr) => (curr && curr.kind !== "error" ? null : curr));
-    if (typeof window === "undefined") return;
-    const nextUrl = buildUrlSearch(tab, orderId);
-    const currentUrl = `${window.location.search || window.location.pathname}`;
-    if (nextUrl === currentUrl) return;
-    if (replace) {
-      window.history.replaceState({ tab, orderId }, "", nextUrl);
-    } else {
-      window.history.pushState({ tab, orderId }, "", nextUrl);
-    }
-  }, []);
+  const navigate = useCallback(
+    (
+      tab: ActiveTab,
+      orderId: string | null,
+      replace = false,
+      nextInventorySubTab: InventorySubTab = inventorySubTab,
+    ) => {
+      setActiveTab(tab);
+      setActiveOrderId(orderId);
+      if (tab === "inventory") {
+        setInventorySubTab(nextInventorySubTab);
+      }
+      setToast((curr) => (curr && curr.kind !== "error" ? null : curr));
+      if (typeof window === "undefined") return;
+      const nextUrl = buildUrlSearch(tab, orderId, nextInventorySubTab);
+      const currentUrl = `${window.location.search || window.location.pathname}`;
+      if (nextUrl === currentUrl) return;
+      if (replace) {
+        window.history.replaceState({ tab, orderId, view: nextInventorySubTab }, "", nextUrl);
+      } else {
+        window.history.pushState({ tab, orderId, view: nextInventorySubTab }, "", nextUrl);
+      }
+    },
+    [inventorySubTab],
+  );
 
   // Read initial URL state and keep browser Back/Forward synced
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     setActiveTab(parseTabParam(params.get("tab")));
+    setInventorySubTab(parseInventoryViewParam(params.get("view")));
     setActiveOrderId(params.get("order"));
 
     const handlePopState = () => {
       const next = new URLSearchParams(window.location.search);
       const nextTab = parseTabParam(next.get("tab"));
       setActiveTab(nextTab);
+      setInventorySubTab(parseInventoryViewParam(next.get("view")));
       if (nextTab === "audit" || next.has("order")) {
         setActiveOrderId(next.get("order"));
       }
@@ -306,7 +331,11 @@ export function CetakTepatApp() {
     setLoadError(null);
     try {
       const res = await fetch("/api/state", { cache: "no-store" });
-      if (!res.ok) throw new Error("Gagal terhubung ke server lokal.");
+      if (!res.ok) {
+        throw new Error(
+          "Tidak dapat memuat data dari server. Periksa koneksi lalu coba muat ulang.",
+        );
+      }
       const data = (await res.json()) as DashboardState;
       setDashboard(data);
     } catch (err) {
@@ -336,7 +365,7 @@ export function CetakTepatApp() {
   // Dynamic document title reflecting current screen
   useEffect(() => {
     if (activeTab === "queue") {
-      document.title = "Antrean 3 Mesin · CetakTepat";
+      document.title = "Antrean Mesin · CetakTepat";
     } else if (activeTab === "inventory") {
       document.title = "Stok, Tarif & Log WA · CetakTepat";
     } else if (activeOrder) {
@@ -1108,6 +1137,7 @@ export function CetakTepatApp() {
   );
 
   // Global keyboard shortcuts: 1/2/3 tabs, Ctrl/Cmd+Enter run audit
+  const backgroundShellRef = useRef<HTMLDivElement>(null);
   const isDialogOpenRef = useRef(false);
   const anyOverlayOpen = Boolean(
     waPreview ||
@@ -1118,6 +1148,12 @@ export function CetakTepatApp() {
       traceDrawerOpen,
   );
   isDialogOpenRef.current = anyOverlayOpen;
+
+  useEffect(() => {
+    const el = backgroundShellRef.current;
+    if (!el) return;
+    el.inert = anyOverlayOpen;
+  }, [anyOverlayOpen]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -1134,6 +1170,7 @@ export function CetakTepatApp() {
       if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
         if (
           activeTab === "audit" &&
+          !activeOrder &&
           activeInspection &&
           !isInspecting &&
           !isAuditing &&
@@ -1163,6 +1200,7 @@ export function CetakTepatApp() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [
     activeInspection,
+    activeOrder,
     activeTab,
     handleRunAudit,
     handleTabChange,
@@ -1188,13 +1226,121 @@ export function CetakTepatApp() {
           : ""
       }${printingOrder ? " print-receipt-active" : ""}`}
     >
-      <Topbar
-        activeTab={activeTab}
-        onTabChange={handleTabChange}
-        activeJobCount={activeJobCount}
-        isResetting={isResetting}
-        onResetDemo={() => setConfirmResetOpen(true)}
-      />
+      <div ref={backgroundShellRef}>
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[70] focus:inline-flex focus:min-h-[44px] focus:items-center focus:rounded-[var(--radius-md)] focus:bg-[var(--color-foreground)] focus:px-4 focus:py-2 focus:text-xs focus:font-semibold focus:text-white"
+        >
+          Lewati ke konten utama
+        </a>
+        <Topbar
+          activeTab={activeTab}
+          onTabChange={handleTabChange}
+          activeJobCount={activeJobCount}
+          isResetting={isResetting}
+          onResetDemo={() => setConfirmResetOpen(true)}
+        />
+
+      <main id="main-content" tabIndex={-1} className="focus:outline-none">
+        {loadingInitial && !dashboard ? (
+          <WorkspaceSkeleton />
+        ) : loadError && !dashboard ? (
+          <div className="mx-auto max-w-[1440px] p-5">
+            <div className="space-y-2 rounded-[var(--radius-lg)] border border-[var(--color-destructive-border)] bg-[var(--color-destructive-soft)] p-5 text-sm text-[var(--color-destructive-ink-strong)]">
+              <h1 className="font-bold">{loadError}</h1>
+              <button
+                type="button"
+                onClick={fetchState}
+                className="min-h-[44px] rounded-[var(--radius-md)] border border-[var(--color-destructive-border)] bg-white px-3 py-1.5 text-xs font-semibold text-[var(--color-destructive-ink)] lg:min-h-[34px]"
+              >
+                Coba muat ulang
+              </button>
+            </div>
+          </div>
+        ) : dashboard ? (
+          <>
+            {activeTab === "audit" && (
+              <AuditWorkspace
+                activeOrder={activeOrder}
+                activeInspection={activeInspection}
+                activeMeta={activeMeta}
+                inventory={dashboard.inventory}
+                machineJobs={dashboard.machineJobs}
+                serverTime={dashboard.serverTime}
+                pricingRules={dashboard.pricingRules}
+                engineMode={dashboard.engineMode}
+                form={form}
+                onFormChange={setForm}
+                decisions={decisions}
+                onDecisionsChange={setDecisions}
+                isInspecting={isInspecting}
+                inspectProgress={inspectProgress}
+                isAuditing={isAuditing}
+                isCommitting={isCommitting}
+                activeScenarioId={activeScenarioId}
+                loadingScenarioId={loadingScenarioId}
+                queueConflictMessage={queueConflictMessage}
+                isTraceDrawerOpen={traceDrawerOpen}
+                onTraceDrawerOpenChange={setTraceDrawerOpen}
+                onRunScenario={handleRunScenario}
+                onUploadPdf={handleUploadPdf}
+                onRunAudit={handleRunAudit}
+                onNewOrder={handleNewOrder}
+                onReviseOrder={handleReviseOrder}
+                onApprove={handleApprove}
+                onHold={() => setConfirmHoldOpen(true)}
+                onCancelOrder={() => setConfirmCancelOpen(true)}
+                onUpdatePaymentStatus={handleUpdatePaymentStatus}
+                onPrintReceipt={handlePrintReceipt}
+                onOpenPagePreview={setPreviewPage}
+                onOpenWa={setWaPreview}
+                onJumpToQueue={() => handleTabChange("queue")}
+                onJumpToInventory={() => handleTabChange("inventory")}
+              />
+            )}
+
+            {activeTab === "queue" && (
+              <QueueBoard
+                machineJobs={dashboard.machineJobs}
+                orders={dashboard.orders}
+                serverTime={dashboard.serverTime}
+                onSelectOrder={handleSelectOrder}
+                onUpdateJobStatus={handleUpdateJobStatus}
+                onOpenAudit={() => handleTabChange("audit")}
+              />
+            )}
+
+            {activeTab === "inventory" && (
+              <InventoryAndLogs
+                inventory={dashboard.inventory}
+                pricingRules={dashboard.pricingRules}
+                orders={dashboard.orders}
+                waNotifications={dashboard.waNotifications}
+                subTab={inventorySubTab}
+                onSubTabChange={(next) => navigate("inventory", activeOrderId, false, next)}
+                onRestock={handleRestock}
+                onUpdateThreshold={handleUpdateThreshold}
+                onUpdatePrice={handleUpdatePrice}
+                onUpdatePaymentStatus={handleUpdatePaymentStatus}
+                onPrintReceipt={handlePrintReceipt}
+                onOpenWa={setWaPreview}
+                onSelectOrder={handleSelectOrder}
+                onOpenAudit={() => handleTabChange("audit")}
+              />
+            )}
+          </>
+        ) : null}
+      </main>
+
+      <footer className="press-width press-footer">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-muted-foreground)]">
+          <span>
+            <strong className="font-semibold text-[var(--color-foreground)]">CetakTepat</strong> · Inspeksi PDF lokal
+          </span>
+          <span>Data skenario demo bersifat sintetis</span>
+        </div>
+      </footer>
+      </div>
 
       {/* R3-P0-01: Bottom-left on desktop, bottom above dock on mobile so header tabs & stepper stay unobstructed */}
       <div
@@ -1287,104 +1433,6 @@ export function CetakTepatApp() {
         </div>
       </div>
 
-      <main>
-        {loadingInitial && !dashboard ? (
-          <WorkspaceSkeleton />
-        ) : loadError && !dashboard ? (
-          <div className="mx-auto max-w-[1440px] p-5">
-            <div className="space-y-2 rounded-[var(--radius-lg)] border border-[var(--color-destructive-border)] bg-[var(--color-destructive-soft)] p-5 text-sm text-[var(--color-destructive-ink-strong)]">
-              <h1 className="font-bold">{loadError}</h1>
-              <button
-                type="button"
-                onClick={fetchState}
-                className="min-h-[44px] rounded-[var(--radius-md)] border border-[var(--color-destructive-border)] bg-white px-3 py-1.5 text-xs font-semibold text-[var(--color-destructive-ink)] sm:min-h-[34px]"
-              >
-                Coba muat ulang
-              </button>
-            </div>
-          </div>
-        ) : dashboard ? (
-          <>
-            {activeTab === "audit" && (
-              <AuditWorkspace
-                activeOrder={activeOrder}
-                activeInspection={activeInspection}
-                activeMeta={activeMeta}
-                inventory={dashboard.inventory}
-                machineJobs={dashboard.machineJobs}
-                serverTime={dashboard.serverTime}
-                pricingRules={dashboard.pricingRules}
-                engineMode={dashboard.engineMode}
-                form={form}
-                onFormChange={setForm}
-                decisions={decisions}
-                onDecisionsChange={setDecisions}
-                isInspecting={isInspecting}
-                inspectProgress={inspectProgress}
-                isAuditing={isAuditing}
-                isCommitting={isCommitting}
-                activeScenarioId={activeScenarioId}
-                loadingScenarioId={loadingScenarioId}
-                queueConflictMessage={queueConflictMessage}
-                isTraceDrawerOpen={traceDrawerOpen}
-                onTraceDrawerOpenChange={setTraceDrawerOpen}
-                onRunScenario={handleRunScenario}
-                onUploadPdf={handleUploadPdf}
-                onRunAudit={handleRunAudit}
-                onNewOrder={handleNewOrder}
-                onReviseOrder={handleReviseOrder}
-                onApprove={handleApprove}
-                onHold={() => setConfirmHoldOpen(true)}
-                onCancelOrder={() => setConfirmCancelOpen(true)}
-                onUpdatePaymentStatus={handleUpdatePaymentStatus}
-                onPrintReceipt={handlePrintReceipt}
-                onOpenPagePreview={setPreviewPage}
-                onOpenWa={setWaPreview}
-                onJumpToQueue={() => handleTabChange("queue")}
-                onJumpToInventory={() => handleTabChange("inventory")}
-              />
-            )}
-
-            {activeTab === "queue" && (
-              <QueueBoard
-                machineJobs={dashboard.machineJobs}
-                orders={dashboard.orders}
-                serverTime={dashboard.serverTime}
-                onSelectOrder={handleSelectOrder}
-                onUpdateJobStatus={handleUpdateJobStatus}
-                onOpenAudit={() => handleTabChange("audit")}
-              />
-            )}
-
-            {activeTab === "inventory" && (
-              <InventoryAndLogs
-                inventory={dashboard.inventory}
-                pricingRules={dashboard.pricingRules}
-                orders={dashboard.orders}
-                waNotifications={dashboard.waNotifications}
-                onRestock={handleRestock}
-                onUpdateThreshold={handleUpdateThreshold}
-                onUpdatePrice={handleUpdatePrice}
-                onUpdatePaymentStatus={handleUpdatePaymentStatus}
-                onPrintReceipt={handlePrintReceipt}
-                onOpenWa={setWaPreview}
-                onSelectOrder={handleSelectOrder}
-                onOpenAudit={() => handleTabChange("audit")}
-              />
-            )}
-          </>
-        ) : null}
-      </main>
-
-      <footer className="press-width press-footer">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-muted-foreground)]">
-          <span>
-            <strong className="font-semibold text-[var(--color-foreground)]">CetakTepat</strong> · Inspeksi PDF lokal
-          </span>
-          <span>Data skenario demo bersifat sintetis</span>
-        </div>
-      </footer>
-
       <WaDrawer notification={waPreview} onClose={() => setWaPreview(null)} />
 
       <PagePreviewModal
@@ -1410,6 +1458,7 @@ export function CetakTepatApp() {
         description="Stok dan antrean mesin tidak diubah, dan draf pesan WhatsApp untuk konfirmasi pelanggan akan disiapkan."
         confirmLabel="Tahan & Siapkan WA"
         cancelLabel="Kembali"
+        busyLabel="Menahan..."
         isBusy={isCommitting}
         onConfirm={() => {
           void handleHold();
@@ -1423,6 +1472,7 @@ export function CetakTepatApp() {
         description="Status order akan diubah menjadi Ditolak/Dibatalkan. Stok bahan dan antrean mesin tetap tidak berubah."
         confirmLabel="Batalkan Order"
         cancelLabel="Kembali"
+        busyLabel="Membatalkan..."
         isBusy={isCommitting}
         onConfirm={() => {
           void handleCancelOrder();
@@ -1436,6 +1486,8 @@ export function CetakTepatApp() {
         description="Seluruh order, antrean 3 mesin, stok bahan, tarif cetak, dan log simulasi WhatsApp akan dikembalikan ke data awal demo. Tindakan ini tidak dapat dibatalkan."
         confirmLabel="Reset Data Demo"
         cancelLabel="Batal"
+        busyLabel="Mereset..."
+        confirmIcon="reset"
         isBusy={isResetting}
         onConfirm={() => {
           void handleConfirmResetDemo();

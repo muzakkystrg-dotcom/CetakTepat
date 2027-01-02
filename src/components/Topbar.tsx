@@ -13,8 +13,8 @@ interface TopbarProps {
 }
 
 const destinations = [
-  { id: "audit", label: "Meja audit", short: "Audit", Icon: FileCheck2 },
-  { id: "queue", label: "Antrean mesin", short: "Antrean", Icon: Printer },
+  { id: "audit", label: "Meja Audit", short: "Audit", Icon: FileCheck2 },
+  { id: "queue", label: "Antrean Mesin", short: "Antrean", Icon: Printer },
   { id: "inventory", label: "Stok, tarif & WA", short: "Stok & WA", Icon: Package },
 ] as const;
 

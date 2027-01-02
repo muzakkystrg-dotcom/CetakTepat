@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   BINDING_LABELS,
   DEMO_SCENARIOS,
@@ -277,6 +277,8 @@ function HitlToggleSwitch({
         id={id}
         name={name}
         type="checkbox"
+        role="switch"
+        {...({ switch: "" } as Record<string, unknown>)}
         checked={checked}
         disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}
@@ -339,27 +341,60 @@ export function AuditWorkspace({
   const [dragError, setDragError] = useState<string | null>(null);
   const [deadlineDraft, setDeadlineDraft] = useState(String(form.deadlineMinutesFromNow));
   const [deadlineHint, setDeadlineHint] = useState<string | null>(null);
+  const [copiesDraft, setCopiesDraft] = useState(String(form.copies));
+  const [copiesHint, setCopiesHint] = useState<string | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileAuditTab>("keputusan");
   const [manualNoteChecked, setManualNoteChecked] = useState(false);
-  const [copiesClampedHint, setCopiesClampedHint] = useState(false);
+  const step2HeadingRef = useRef<HTMLHeadingElement>(null);
+  const prevOrderIdRef = useRef<string | null>(activeOrder?.id ?? null);
+  const mobileTabRefs = useRef<Record<MobileAuditTab, HTMLButtonElement | null>>({
+    dokumen: null,
+    bukti: null,
+    keputusan: null,
+  });
 
   useEffect(() => {
     setDeadlineDraft(String(form.deadlineMinutesFromNow));
   }, [form.deadlineMinutesFromNow]);
 
   useEffect(() => {
+    setCopiesDraft(String(form.copies));
+  }, [form.copies]);
+
+  useEffect(() => {
     setDeadlineHint(null);
+    setCopiesHint(null);
   }, [activeOrder?.id, activeScenarioId]);
 
   useEffect(() => {
-    if (activeOrder?.id) {
+    const nextId = activeOrder?.id ?? null;
+    if (nextId && nextId !== prevOrderIdRef.current) {
       setMobileTab("keputusan");
       setPageFilter("flagged");
       setShowAllFlagged(false);
       setShowAllLimit(12);
       setManualNoteChecked(false);
+      window.requestAnimationFrame(() => {
+        step2HeadingRef.current?.focus();
+      });
     }
+    prevOrderIdRef.current = nextId;
   }, [activeOrder?.id]);
+
+  const handleMobileTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const order: MobileAuditTab[] = ["dokumen", "bukti", "keputusan"];
+    const currentIdx = order.indexOf(mobileTab);
+    let nextIdx = -1;
+    if (event.key === "ArrowRight") nextIdx = (currentIdx + 1) % order.length;
+    else if (event.key === "ArrowLeft") nextIdx = (currentIdx - 1 + order.length) % order.length;
+    else if (event.key === "Home") nextIdx = 0;
+    else if (event.key === "End") nextIdx = order.length - 1;
+    if (nextIdx < 0) return;
+    event.preventDefault();
+    const nextTab = order[nextIdx];
+    setMobileTab(nextTab);
+    mobileTabRefs.current[nextTab]?.focus();
+  };
 
   const displayInspection = useMemo(() => {
     if (
@@ -1017,7 +1052,7 @@ export function AuditWorkspace({
             <section className="press-sheet">
               <div>
                 <h1>Periksa PDF sebelum cetak</h1>
-                <p>Cek ukuran kertas, margin jilid, dan halaman berwarna.</p>
+                <p className="max-w-[65ch] leading-relaxed">Cek ukuran kertas, margin jilid, dan halaman berwarna.</p>
               </div>
 
               <div
@@ -1168,7 +1203,7 @@ export function AuditWorkspace({
                             : "NONE",
                         });
                       }}
-                      className="mt-1.5 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] sm:min-h-[38px] sm:text-sm"
+                      className="mt-1.5 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] lg:min-h-[38px] lg:text-sm"
                     >
                       {(Object.keys(BINDING_LABELS) as BindingType[]).map((key) => (
                         <option key={key} value={key}>
@@ -1190,7 +1225,7 @@ export function AuditWorkspace({
                         onChange={(e) =>
                           onFormChange({ ...form, coverColor: e.target.value as CoverColor })
                         }
-                        className="mt-1.5 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] sm:min-h-[38px] sm:text-sm"
+                        className="mt-1.5 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base text-[var(--color-foreground)] lg:min-h-[38px] lg:text-sm"
                       >
                         <option value="BIRU">Biru</option>
                         <option value="MERAH">Merah</option>
@@ -1214,25 +1249,53 @@ export function AuditWorkspace({
                       inputMode="numeric"
                       min={1}
                       max={100}
-                      value={form.copies}
+                      aria-describedby={copiesHint ? "copies-hint" : undefined}
+                      value={copiesDraft}
                       onChange={(e) => {
-                        const val = Number.parseInt(e.target.value, 10);
-                        if (Number.isFinite(val) && val > 100) {
-                          setCopiesClampedHint(true);
-                          onFormChange({ ...form, copies: 100 });
-                        } else {
-                          setCopiesClampedHint(false);
-                          onFormChange({
-                            ...form,
-                            copies: Number.isFinite(val) ? Math.max(1, val) : 1,
-                          });
+                        const raw = e.target.value;
+                        setCopiesDraft(raw);
+                        setCopiesHint(null);
+                        const trimmed = raw.trim();
+                        if (trimmed === "") return;
+                        const parsed = Number(trimmed);
+                        if (
+                          Number.isFinite(parsed) &&
+                          Number.isInteger(parsed) &&
+                          parsed >= 1 &&
+                          parsed <= 100
+                        ) {
+                          onFormChange({ ...form, copies: parsed });
                         }
                       }}
-                      className="mt-1.5 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base font-medium text-[var(--color-foreground)] tabular-nums sm:min-h-[38px] sm:text-sm"
+                      onBlur={() => {
+                        const trimmed = copiesDraft.trim();
+                        const parsed = Number(trimmed);
+                        if (trimmed === "" || !Number.isFinite(parsed) || Math.round(parsed) < 1) {
+                          setCopiesDraft("1");
+                          setCopiesHint("Minimal 1 rangkap. Disesuaikan ke 1.");
+                          if (form.copies !== 1) onFormChange({ ...form, copies: 1 });
+                          return;
+                        }
+                        const rounded = Math.round(parsed);
+                        if (rounded > 100) {
+                          setCopiesDraft("100");
+                          setCopiesHint("Maksimal 100 rangkap per order, disesuaikan ke 100.");
+                          if (form.copies !== 100) onFormChange({ ...form, copies: 100 });
+                          return;
+                        }
+                        setCopiesDraft(String(rounded));
+                        setCopiesHint(null);
+                        if (form.copies !== rounded) onFormChange({ ...form, copies: rounded });
+                      }}
+                      className="mt-1.5 min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-base font-medium text-[var(--color-foreground)] tabular-nums lg:min-h-[38px] lg:text-sm"
                     />
-                    {copiesClampedHint && (
-                      <span className="mt-1 block text-[11px] font-medium text-[var(--color-accent-ink)]">
-                        Maksimal 100 rangkap per order, disesuaikan ke 100.
+                    {copiesHint && (
+                      <span
+                        id="copies-hint"
+                        aria-live="polite"
+                        className="mt-1 block text-[11px] font-medium text-[var(--color-accent-ink)]"
+                      >
+                        {copiesHint}
                       </span>
                     )}
                   </label>
@@ -1253,7 +1316,7 @@ export function AuditWorkspace({
                                                     aria-pressed={form.printMode === opt.value}
                                                     type="button"
                           onClick={() => onFormChange({ ...form, printMode: opt.value })}
-                          className={`min-h-[44px] rounded-[var(--radius-sm)] px-2 text-xs font-semibold transition-colors sm:min-h-[32px] ${
+                          className={`min-h-[44px] rounded-[var(--radius-sm)] px-2 text-xs font-semibold transition-colors lg:min-h-[32px] ${
                             form.printMode === opt.value
                               ? "bg-[var(--color-card)] text-[var(--color-primary)]"
                               : "text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)]"
@@ -1273,7 +1336,7 @@ export function AuditWorkspace({
                   <div className="mt-1.5 grid grid-cols-2 gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-muted)] p-1">
                     <label
                       htmlFor="priority-regular"
-                      className={`flex min-h-[44px] cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-xs font-semibold transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-[var(--color-primary)] sm:min-h-[34px] ${
+                      className={`flex min-h-[44px] cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-xs font-semibold transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-[var(--color-primary)] lg:min-h-[34px] ${
                         !form.isRush
                           ? "bg-[var(--color-card)] text-[var(--color-primary)]"
                           : "text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)]"
@@ -1292,7 +1355,7 @@ export function AuditWorkspace({
                     </label>
                     <label
                       htmlFor="priority-rush"
-                      className={`flex min-h-[44px] cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-xs font-semibold transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-[var(--color-primary)] sm:min-h-[34px] ${
+                      className={`flex min-h-[44px] cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-xs font-semibold transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-[var(--color-primary)] lg:min-h-[34px] ${
                         form.isRush
                           ? "bg-[var(--color-destructive-soft)] text-[var(--color-destructive-ink)]"
                           : "text-[var(--color-muted-foreground)] hover:text-[var(--color-foreground)]"
@@ -1350,7 +1413,7 @@ export function AuditWorkspace({
                           const parsed = Number(deadlineDraft);
                           if (trimmed === "" || !Number.isFinite(parsed)) {
                             setDeadlineDraft("60");
-                            setDeadlineHint("Diatur ke default 60 menit (batas 5-10080).");
+                            setDeadlineHint("Diatur ke default 60 menit (batas 5 sampai 10.080 menit).");
                             if (form.deadlineMinutesFromNow !== 60) {
                               onFormChange({ ...form, deadlineMinutesFromNow: 60 });
                             }
@@ -1359,9 +1422,11 @@ export function AuditWorkspace({
                           const rounded = Math.round(parsed);
                           const clamped = Math.min(10080, Math.max(5, rounded));
                           setDeadlineDraft(String(clamped));
-                          if (clamped !== rounded) {
+                          if (rounded < 5) {
+                            setDeadlineHint("Minimal 5 menit. Disesuaikan ke 5 menit.");
+                          } else if (rounded > 10080) {
                             setDeadlineHint(
-                              `Disesuaikan ke ${clamped} menit (maks. 7 hari / 10080 menit).`,
+                              "Maksimal 7 hari (10.080 menit). Disesuaikan ke 10.080 menit.",
                             );
                           } else {
                             setDeadlineHint(null);
@@ -1373,7 +1438,7 @@ export function AuditWorkspace({
                             });
                           }
                         }}
-                        className="min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] py-2 pr-16 pl-3 text-base font-medium text-[var(--color-foreground)] tabular-nums sm:min-h-[38px] sm:text-sm"
+                        className="min-h-[44px] w-full rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] py-2 pr-16 pl-3 text-base font-medium text-[var(--color-foreground)] tabular-nums lg:min-h-[38px] lg:text-sm"
                       />
                       <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs font-medium text-[var(--color-muted-foreground)]">
                         menit
@@ -1396,7 +1461,7 @@ export function AuditWorkspace({
                           setDeadlineHint(null);
                           onFormChange({ ...form, deadlineMinutesFromNow: preset.mins });
                         }}
-                        className={`min-h-[44px] rounded-[var(--radius-sm)] border px-2.5 text-xs font-medium tabular-nums transition-colors lg:min-h-[28px] ${
+                        className={`min-h-[44px] rounded-[var(--radius-sm)] border px-2.5 text-xs font-medium tabular-nums transition-colors lg:min-h-[32px] ${
                           form.deadlineMinutesFromNow === preset.mins
                             ? "border-[var(--color-primary)] bg-[var(--color-primary-soft)] text-[var(--color-primary)]"
                             : "border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-secondary)] hover:bg-[var(--color-muted)]"
@@ -1408,6 +1473,7 @@ export function AuditWorkspace({
                   </div>
                   <p
                     id="deadline-hint"
+                    aria-live="polite"
                     className={`mt-1 text-xs tabular-nums ${
                       deadlineHint
                         ? "font-medium text-[var(--color-accent-ink)]"
@@ -1420,7 +1486,7 @@ export function AuditWorkspace({
 
                 {/* Akordeon Detail Pelanggan (Tertutup Default) */}
                 <details className="group rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-background)]">
-                  <summary className="flex min-h-[44px] list-none items-center justify-between gap-2 px-3 py-2 text-xs font-semibold text-[var(--color-secondary)] sm:min-h-[38px]">
+                  <summary className="flex min-h-[44px] list-none items-center justify-between gap-2 px-3 py-2 text-xs font-semibold text-[var(--color-secondary)] lg:min-h-[38px]">
                     <span>Detail pelanggan &amp; catatan (opsional)</span>
                     <ChevronDown
                       aria-hidden="true"
@@ -1488,6 +1554,7 @@ export function AuditWorkspace({
                   type="button"
                   onClick={onRunAudit}
                   disabled={!activeInspection || isBusyLoading}
+                  aria-describedby={!activeInspection && !isBusyLoading ? "run-audit-hint" : undefined}
                   title="Periksa dokumen (Ctrl/Cmd+Enter)"
                   className="press-run"
                 >
@@ -1502,20 +1569,30 @@ export function AuditWorkspace({
                         : "Periksa Dokumen"}
                   </span>
                 </button>
+                {!activeInspection && !isBusyLoading && (
+                  <p
+                    id="run-audit-hint"
+                    className="text-center text-xs text-[var(--color-muted-foreground)]"
+                  >
+                    Pilih file PDF atau sampel untuk mulai memeriksa.
+                  </p>
+                )}
               </div>
             </section>
           </div>
         </div>
       ) : (
         <div className="press-width press-review space-y-4">
-          <div className="press-order-ticket hidden lg:flex">
+          <div className="press-order-ticket flex">
             <div className="flex min-w-0 flex-1 basis-64 items-start gap-3">
               <span className="mono shrink-0 rounded-[var(--radius-sm)] bg-[var(--color-primary-soft)] px-2 py-1 text-xs font-semibold text-[var(--color-primary)]">
                 {activeOrder.orderCode}
               </span>
               <h1
+                ref={step2HeadingRef}
+                tabIndex={-1}
                 title={`${currentFileName} · ${displayInspection?.pageCount ?? activeOrder.pageCount} hal. x ${effectiveCopies} (${printModeLabel(effectivePrintMode)}) · ${bindingLabel(effectiveBinding)}${coverSuffix}`}
-                className="min-w-0 flex-1 whitespace-normal text-sm font-bold text-[var(--color-foreground)] tabular-nums"
+                className="min-w-0 flex-1 whitespace-normal text-sm font-bold text-[var(--color-foreground)] tabular-nums focus:outline-none focus-visible:outline"
               >
                 <span className="block [overflow-wrap:anywhere]">{currentFileName}</span>
                 <span className="mt-0.5 block text-xs font-semibold text-[var(--color-secondary)] [overflow-wrap:anywhere]">
@@ -1539,7 +1616,7 @@ export function AuditWorkspace({
                 type="button"
                 onClick={onNewOrder}
                 disabled={isBusyLoading || isCommitting}
-                className="min-h-[36px] rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] disabled:opacity-50"
+                className="hidden min-h-[36px] rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-xs font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-muted)] disabled:opacity-50 lg:inline-flex"
               >
                 Ganti dokumen
               </button>
@@ -1578,10 +1655,15 @@ export function AuditWorkspace({
             ).map((tab) => (
               <button
                 key={tab.id}
+                ref={(el) => {
+                  mobileTabRefs.current[tab.id] = el;
+                }}
                 role="tab"
                 type="button"
+                tabIndex={mobileTab === tab.id ? 0 : -1}
                 aria-selected={mobileTab === tab.id}
                 onClick={() => setMobileTab(tab.id)}
+                onKeyDown={handleMobileTabKeyDown}
                 className={`min-h-[44px] rounded-[var(--radius-sm)] px-2 py-1.5 text-xs font-semibold transition-colors tabular-nums ${
                   mobileTab === tab.id
                     ? "bg-[var(--color-card)] text-[var(--color-primary)]"
@@ -2095,7 +2177,7 @@ export function AuditWorkspace({
                           onClick={onJumpToQueue}
                           className="inline-flex min-h-[44px] items-center text-xs font-semibold text-[var(--color-primary)] underline underline-offset-2 lg:min-h-[28px]"
                         >
-                          Lihat di Antrean 3 Mesin
+                          Lihat di Antrean Mesin
                         </button>
                       </div>
 
@@ -2470,7 +2552,7 @@ export function AuditWorkspace({
                             className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--color-success-border)] bg-[var(--color-card)] px-3.5 py-1.5 text-xs font-semibold text-[var(--color-success-ink)] transition-colors hover:bg-[var(--color-success-surface-subtle)] lg:min-h-[34px]"
                           >
                             <MessageSquare aria-hidden="true" className="h-3.5 w-3.5" />
-                            Lihat preview WA
+                            Lihat pratinjau WA
                           </button>
                         )}
                       </div>
@@ -2573,7 +2655,7 @@ export function AuditWorkspace({
                     }`}
                   >
                     {isCommitting
-                      ? "Proses..."
+                      ? "Memproses..."
                       : effectiveDecisions.rushDecision === "HOLD_AND_WA"
                         ? "Tahan & Siapkan WA"
                         : effectiveDecisions.rushDecision === "REJECT_RUSH_TO_REGULAR"
@@ -2596,7 +2678,7 @@ export function AuditWorkspace({
                       onClick={onApprove}
                       className="inline-flex h-12 items-center justify-center rounded-[var(--radius-md)] bg-[var(--color-primary)] px-4 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      {isCommitting ? "Proses..." : "Setujui Tiket"}
+                      {isCommitting ? "Memproses..." : "Setujui Tiket"}
                     </button>
                   </div>
                 )}

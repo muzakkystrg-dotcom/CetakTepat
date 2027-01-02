@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import {
   bindingLabel,
   formatDateTimeWib,
@@ -30,13 +30,15 @@ import {
   Save,
 } from "./Icons";
 
-type InventorySubTab = "stock_pricing" | "history_wa";
+export type InventorySubTab = "stock_pricing" | "history_wa";
 
 interface InventoryAndLogsProps {
   inventory: InventoryItemRecord[];
   pricingRules: PricingRuleRecord[];
   orders: DashboardState["orders"];
   waNotifications: WaNotificationRecord[];
+  subTab?: InventorySubTab;
+  onSubTabChange?: (next: InventorySubTab) => void;
   onRestock: (item: InventoryItemRecord, deltaQty: number) => Promise<void>;
   onUpdateThreshold: (item: InventoryItemRecord, lowStockThreshold: number) => Promise<boolean>;
   onUpdatePrice: (rule: PricingRuleRecord, unitPrice: number) => Promise<boolean>;
@@ -84,11 +86,53 @@ function stockBadgeMeta(item: InventoryItemRecord) {
   };
 }
 
+function validatePriceDraft(raw: string): string | null {
+  const trimmed = raw.trim();
+  const parsed = Number(trimmed);
+  if (trimmed === "" || !Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 1) {
+    return "Masukkan nominal Rupiah bulat lebih dari 0.";
+  }
+  return null;
+}
+
+function validateThresholdDraft(raw: string): string | null {
+  const trimmed = raw.trim();
+  const parsed = Number(trimmed);
+  if (trimmed === "" || !Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) {
+    return "Masukkan bilangan bulat 0 atau lebih.";
+  }
+  return null;
+}
+
+function validateCustomDeltaDraft(raw: string): string | null {
+  const trimmed = raw.trim();
+  const parsed = Number(trimmed);
+  if (trimmed === "" || !Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed === 0) {
+    return "Masukkan bilangan bulat selain 0 (contoh: 50 atau -10).";
+  }
+  return null;
+}
+
+function focusVisibleInput(
+  desktopEl: HTMLInputElement | null | undefined,
+  mobileEl: HTMLInputElement | null | undefined,
+) {
+  if (desktopEl && desktopEl.offsetParent !== null) {
+    desktopEl.focus();
+  } else if (mobileEl && mobileEl.offsetParent !== null) {
+    mobileEl.focus();
+  } else {
+    (desktopEl ?? mobileEl)?.focus();
+  }
+}
+
 export function InventoryAndLogs({
   inventory,
   pricingRules,
   orders,
   waNotifications,
+  subTab: controlledSubTab,
+  onSubTabChange,
   onRestock,
   onUpdateThreshold,
   onUpdatePrice,
@@ -98,14 +142,48 @@ export function InventoryAndLogs({
   onSelectOrder,
   onOpenAudit,
 }: InventoryAndLogsProps) {
-  const [subTab, setSubTab] = useState<InventorySubTab>("stock_pricing");
+  const [internalSubTab, setInternalSubTab] = useState<InventorySubTab>("stock_pricing");
+  const subTab = controlledSubTab ?? internalSubTab;
+  const setSubTab = (next: InventorySubTab) => {
+    if (onSubTabChange) {
+      onSubTabChange(next);
+    } else {
+      setInternalSubTab(next);
+    }
+  };
+  const stockTabRef = useRef<HTMLButtonElement>(null);
+  const historyTabRef = useRef<HTMLButtonElement>(null);
+  const desktopPriceRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const mobilePriceRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const desktopMinRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const mobileMinRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const desktopCustomRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const mobileCustomRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
   const [priceErrors, setPriceErrors] = useState<Record<string, string>>({});
   const [customDeltas, setCustomDeltas] = useState<Record<string, string>>({});
+  const [customDeltaErrors, setCustomDeltaErrors] = useState<Record<string, string>>({});
   const [thresholdDrafts, setThresholdDrafts] = useState<Record<string, string>>({});
+  const [thresholdErrors, setThresholdErrors] = useState<Record<string, string>>({});
   const [savingSku, setSavingSku] = useState<string | null>(null);
   const [savingRule, setSavingRule] = useState<string | null>(null);
   const [savingPaymentOrderId, setSavingPaymentOrderId] = useState<string | null>(null);
+
+  const handleSubTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const order: InventorySubTab[] = ["stock_pricing", "history_wa"];
+    const currentIdx = order.indexOf(subTab);
+    let nextIdx = -1;
+    if (event.key === "ArrowRight") nextIdx = (currentIdx + 1) % order.length;
+    else if (event.key === "ArrowLeft") nextIdx = (currentIdx - 1 + order.length) % order.length;
+    else if (event.key === "Home") nextIdx = 0;
+    else if (event.key === "End") nextIdx = order.length - 1;
+    if (nextIdx < 0) return;
+    event.preventDefault();
+    const nextTab = order[nextIdx];
+    setSubTab(nextTab);
+    (nextTab === "stock_pricing" ? stockTabRef : historyTabRef).current?.focus();
+  };
 
   const approvedOrders = orders.filter((o) => o.status === "APPROVED");
   const totalRevenue = approvedOrders.reduce((sum, o) => sum + o.quoteFinal, 0);
@@ -121,20 +199,48 @@ export function InventoryAndLogs({
         delete next[item.sku];
         return next;
       });
+      setCustomDeltaErrors((prev) => {
+        const next = { ...prev };
+        delete next[item.sku];
+        return next;
+      });
     } finally {
       setSavingSku(null);
     }
   };
 
-  const handleSaveThreshold = async (item: InventoryItemRecord) => {
-    const raw = (thresholdDrafts[item.sku] ?? String(item.lowStockThreshold)).trim();
-    const parsed = Number(raw);
-    if (raw === "" || !Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) {
+  const handleApplyCustomDelta = async (item: InventoryItemRecord) => {
+    const raw = customDeltas[item.sku] ?? "";
+    const err = validateCustomDeltaDraft(raw);
+    if (err) {
+      setCustomDeltaErrors((prev) => ({ ...prev, [item.sku]: err }));
+      focusVisibleInput(desktopCustomRefs.current[item.sku], mobileCustomRefs.current[item.sku]);
       return;
     }
+    setCustomDeltaErrors((prev) => {
+      const next = { ...prev };
+      delete next[item.sku];
+      return next;
+    });
+    await handleStockDelta(item, Number(raw.trim()));
+  };
+
+  const handleSaveThreshold = async (item: InventoryItemRecord) => {
+    const raw = (thresholdDrafts[item.sku] ?? String(item.lowStockThreshold)).trim();
+    const err = validateThresholdDraft(raw);
+    if (err) {
+      setThresholdErrors((prev) => ({ ...prev, [item.sku]: err }));
+      focusVisibleInput(desktopMinRefs.current[item.sku], mobileMinRefs.current[item.sku]);
+      return;
+    }
+    setThresholdErrors((prev) => {
+      const next = { ...prev };
+      delete next[item.sku];
+      return next;
+    });
     setSavingSku(item.sku);
     try {
-      const ok = await onUpdateThreshold(item, parsed);
+      const ok = await onUpdateThreshold(item, Number(raw));
       if (ok) {
         setThresholdDrafts((prev) => {
           const next = { ...prev };
@@ -149,13 +255,14 @@ export function InventoryAndLogs({
 
   const handleSavePrice = async (rule: PricingRuleRecord) => {
     const raw = (priceDrafts[rule.ruleKey] ?? String(rule.unitPrice)).trim();
-    const parsed = Number(raw);
     // SEC-M5: Enforce strict positive integer Rupiah values client-side before sending PATCH.
-    if (raw === "" || !Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 1) {
+    const err = validatePriceDraft(raw);
+    if (err) {
       setPriceErrors((prev) => ({
         ...prev,
-        [rule.ruleKey]: "Masukkan nominal Rupiah bulat lebih dari 0.",
+        [rule.ruleKey]: err,
       }));
+      focusVisibleInput(desktopPriceRefs.current[rule.ruleKey], mobilePriceRefs.current[rule.ruleKey]);
       return;
     }
 
@@ -166,7 +273,7 @@ export function InventoryAndLogs({
     });
     setSavingRule(rule.ruleKey);
     try {
-      const ok = await onUpdatePrice(rule, parsed);
+      const ok = await onUpdatePrice(rule, Number(raw));
       if (ok) {
         setPriceDrafts((prev) => {
           const next = { ...prev };
@@ -188,7 +295,10 @@ export function InventoryAndLogs({
     }
   };
 
-  const priceErrorMessages = Object.values(priceErrors);
+  const priceErrorEntries = Object.entries(priceErrors).map(([ruleKey, msg]) => ({
+    label: pricingRules.find((r) => r.ruleKey === ruleKey)?.label ?? ruleKey,
+    msg,
+  }));
 
   return (
     <div className="press-width press-stock">
@@ -204,12 +314,15 @@ export function InventoryAndLogs({
           className="grid w-full grid-cols-2 gap-1 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-muted)] p-1 sm:inline-flex sm:w-auto"
         >
           <button
+            ref={stockTabRef}
             id="subtab-stock-pricing"
             role="tab"
             type="button"
+            tabIndex={subTab === "stock_pricing" ? 0 : -1}
             aria-selected={subTab === "stock_pricing"}
             aria-controls="panel-stock-pricing"
             onClick={() => setSubTab("stock_pricing")}
+            onKeyDown={handleSubTabKeyDown}
             className={`min-h-[44px] whitespace-nowrap rounded-[var(--radius-sm)] px-3 py-2 text-xs font-semibold transition-colors lg:min-h-[36px] ${
               subTab === "stock_pricing"
                 ? "bg-[var(--color-primary)] text-white"
@@ -219,12 +332,15 @@ export function InventoryAndLogs({
             Stok &amp; Tarif
           </button>
           <button
+            ref={historyTabRef}
             id="subtab-history-wa"
             role="tab"
             type="button"
+            tabIndex={subTab === "history_wa" ? 0 : -1}
             aria-selected={subTab === "history_wa"}
             aria-controls="panel-history-wa"
             onClick={() => setSubTab("history_wa")}
+            onKeyDown={handleSubTabKeyDown}
             className={`min-h-[44px] whitespace-nowrap rounded-[var(--radius-sm)] px-3 py-2 text-xs font-semibold transition-colors tabular-nums lg:min-h-[36px] ${
               subTab === "history_wa"
                 ? "bg-[var(--color-primary)] text-white"
@@ -279,6 +395,10 @@ export function InventoryAndLogs({
                       thresholdDrafts[item.sku] ?? String(item.lowStockThreshold);
                     const thresholdDirty =
                       thresholdVal.trim() !== String(item.lowStockThreshold);
+                    const minErr = thresholdErrors[item.sku];
+                    const minErrId = `min-card-error-${item.sku}`;
+                    const customErr = customDeltaErrors[item.sku];
+                    const customErrId = `custom-card-error-${item.sku}`;
                     return (
                       <div key={item.id} className="space-y-3 p-4 text-xs">
                         <div className="flex items-start justify-between gap-2">
@@ -306,38 +426,81 @@ export function InventoryAndLogs({
                           <span className="text-sm font-bold text-[var(--color-foreground)] tabular-nums">
                             {item.stockQty} {item.unit}
                           </span>
-                          <div className="flex items-center gap-1.5">
-                            <label
-                              htmlFor={`min-card-${item.sku}`}
-                              className="text-[var(--color-muted-foreground)]"
-                            >
-                              Min
-                            </label>
-                            <input
-                              id={`min-card-${item.sku}`}
-                              type="number"
-                              inputMode="numeric"
-                              min={0}
-                              value={thresholdVal}
-                              onChange={(e) =>
-                                setThresholdDrafts((prev) => ({
-                                  ...prev,
-                                  [item.sku]: e.target.value,
-                                }))
-                              }
-                              className="min-h-[44px] w-20 rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-2 py-1 text-right text-sm text-[var(--color-foreground)] tabular-nums"
-                            />
-                            {thresholdDirty && (
-                              <button
-                                type="button"
-                                disabled={savingSku === item.sku}
-                                onClick={() => {
-                                  void handleSaveThreshold(item);
-                                }}
-                                className="min-h-[44px] rounded-[var(--radius-md)] bg-[var(--color-primary)] px-3 text-xs font-semibold text-white disabled:opacity-50"
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-1.5">
+                              <label
+                                htmlFor={`min-card-${item.sku}`}
+                                className="text-[var(--color-muted-foreground)]"
                               >
-                                Simpan
-                              </button>
+                                Min
+                              </label>
+                              <input
+                                ref={(el) => {
+                                  mobileMinRefs.current[item.sku] = el;
+                                }}
+                                id={`min-card-${item.sku}`}
+                                type="number"
+                                inputMode="numeric"
+                                min={0}
+                                value={thresholdVal}
+                                aria-label={`Batas minimum ${item.name}`}
+                                aria-invalid={Boolean(minErr)}
+                                aria-describedby={minErr ? minErrId : undefined}
+                                onChange={(e) => {
+                                  const nextVal = e.target.value;
+                                  setThresholdDrafts((prev) => ({
+                                    ...prev,
+                                    [item.sku]: nextVal,
+                                  }));
+                                  if (minErr) {
+                                    const nextErr = validateThresholdDraft(nextVal);
+                                    setThresholdErrors((prev) => {
+                                      const next = { ...prev };
+                                      if (nextErr) next[item.sku] = nextErr;
+                                      else delete next[item.sku];
+                                      return next;
+                                    });
+                                  }
+                                }}
+                                onBlur={(e) => {
+                                  if (e.target.value.trim() === String(item.lowStockThreshold)) {
+                                    setThresholdErrors((prev) => {
+                                      const next = { ...prev };
+                                      delete next[item.sku];
+                                      return next;
+                                    });
+                                    return;
+                                  }
+                                  const nextErr = validateThresholdDraft(e.target.value);
+                                  setThresholdErrors((prev) => {
+                                    const next = { ...prev };
+                                    if (nextErr) next[item.sku] = nextErr;
+                                    else delete next[item.sku];
+                                    return next;
+                                  });
+                                }}
+                                className={`min-h-[44px] w-20 rounded-[var(--radius-md)] border bg-[var(--color-card)] px-2 py-1 text-right text-sm text-[var(--color-foreground)] tabular-nums ${
+                                  minErr ? "border-[var(--color-destructive)]" : "border-[var(--color-input-border)]"
+                                }`}
+                              />
+                              {thresholdDirty && (
+                                <button
+                                  type="button"
+                                  disabled={savingSku === item.sku}
+                                  aria-label={`Simpan batas minimum ${item.name}`}
+                                  onClick={() => {
+                                    void handleSaveThreshold(item);
+                                  }}
+                                  className="min-h-[44px] rounded-[var(--radius-md)] bg-[var(--color-primary)] px-3 text-xs font-semibold text-white disabled:opacity-50"
+                                >
+                                  Simpan
+                                </button>
+                              )}
+                            </div>
+                            {minErr && (
+                              <p id={minErrId} role="alert" className="text-right text-[11px] font-medium text-[var(--color-destructive-ink)]">
+                                {minErr}
+                              </p>
                             )}
                           </div>
                         </div>
@@ -363,34 +526,74 @@ export function InventoryAndLogs({
                           ))}
                         </div>
 
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="number"
-                            inputMode="numeric"
-                            placeholder="Jumlah kustom (+/-)"
-                            value={customVal}
-                            aria-label={`Jumlah kustom stok ${item.name}`}
-                            onChange={(e) =>
-                              setCustomDeltas((prev) => ({
-                                ...prev,
-                                [item.sku]: e.target.value,
-                              }))
-                            }
-                            className="min-h-[44px] min-w-0 flex-1 rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-3 py-2 text-sm text-[var(--color-foreground)] tabular-nums"
-                          />
-                          <button
-                            type="button"
-                            disabled={savingSku === item.sku || !customVal.trim()}
-                            onClick={() => {
-                              const parsed = Number(customVal);
-                              if (Number.isInteger(parsed) && parsed !== 0) {
-                                void handleStockDelta(item, parsed);
-                              }
-                            }}
-                            className="min-h-[44px] shrink-0 rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-muted)] px-3.5 text-xs font-semibold text-[var(--color-foreground)] disabled:opacity-45"
-                          >
-                            Terapkan
-                          </button>
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2">
+                            <input
+                              ref={(el) => {
+                                mobileCustomRefs.current[item.sku] = el;
+                              }}
+                              type="number"
+                              inputMode="numeric"
+                              placeholder="Jumlah kustom (+/-)"
+                              value={customVal}
+                              aria-label={`Jumlah kustom stok ${item.name}`}
+                              aria-invalid={Boolean(customErr)}
+                              aria-describedby={customErr ? customErrId : undefined}
+                              onChange={(e) => {
+                                const nextVal = e.target.value;
+                                setCustomDeltas((prev) => ({
+                                  ...prev,
+                                  [item.sku]: nextVal,
+                                }));
+                                if (customErr) {
+                                  const nextErr = nextVal.trim() ? validateCustomDeltaDraft(nextVal) : null;
+                                  setCustomDeltaErrors((prev) => {
+                                    const next = { ...prev };
+                                    if (nextErr) next[item.sku] = nextErr;
+                                    else delete next[item.sku];
+                                    return next;
+                                  });
+                                }
+                              }}
+                              onBlur={(e) => {
+                                const val = e.target.value;
+                                if (!val.trim()) {
+                                  setCustomDeltaErrors((prev) => {
+                                    const next = { ...prev };
+                                    delete next[item.sku];
+                                    return next;
+                                  });
+                                  return;
+                                }
+                                const nextErr = validateCustomDeltaDraft(val);
+                                setCustomDeltaErrors((prev) => {
+                                  const next = { ...prev };
+                                  if (nextErr) next[item.sku] = nextErr;
+                                  else delete next[item.sku];
+                                  return next;
+                                });
+                              }}
+                              className={`min-h-[44px] min-w-0 flex-1 rounded-[var(--radius-md)] border bg-[var(--color-card)] px-3 py-2 text-sm text-[var(--color-foreground)] tabular-nums ${
+                                customErr ? "border-[var(--color-destructive)]" : "border-[var(--color-input-border)]"
+                              }`}
+                            />
+                            <button
+                              type="button"
+                              disabled={savingSku === item.sku || !customVal.trim()}
+                              aria-label={`Terapkan perubahan stok ${item.name}`}
+                              onClick={() => {
+                                void handleApplyCustomDelta(item);
+                              }}
+                              className="min-h-[44px] shrink-0 rounded-[var(--radius-md)] border border-[var(--color-input-border)] bg-[var(--color-muted)] px-3.5 text-xs font-semibold text-[var(--color-foreground)] disabled:opacity-45"
+                            >
+                              Terapkan
+                            </button>
+                          </div>
+                          {customErr && (
+                            <p id={customErrId} role="alert" className="text-[11px] font-medium text-[var(--color-destructive-ink)]">
+                              {customErr}
+                            </p>
+                          )}
                         </div>
                       </div>
                     );
@@ -417,6 +620,10 @@ export function InventoryAndLogs({
                           thresholdDrafts[item.sku] ?? String(item.lowStockThreshold);
                         const thresholdDirty =
                           thresholdVal.trim() !== String(item.lowStockThreshold);
+                        const minErr = thresholdErrors[item.sku];
+                        const minErrId = `min-desk-error-${item.sku}`;
+                        const customErr = customDeltaErrors[item.sku];
+                        const customErrId = `custom-desk-error-${item.sku}`;
                         return (
                           <tr key={item.id} className="transition-colors hover:bg-[var(--color-background)]">
                             <td className="px-4 py-3">
@@ -433,22 +640,56 @@ export function InventoryAndLogs({
                                 {item.unit}
                               </span>
                             </td>
-                            <td className="px-3 py-3 text-right">
+                            <td className="px-3 py-3 text-right align-top">
                               <div className="inline-flex items-center gap-1">
                                 <input
+                                  ref={(el) => {
+                                    desktopMinRefs.current[item.sku] = el;
+                                  }}
                                   id={`min-desk-${item.sku}`}
                                   type="number"
                                   inputMode="numeric"
                                   min={0}
                                   value={thresholdVal}
                                   aria-label={`Batas minimum ${item.name}`}
-                                  onChange={(e) =>
+                                  aria-invalid={Boolean(minErr)}
+                                  aria-describedby={minErr ? minErrId : undefined}
+                                  onChange={(e) => {
+                                    const nextVal = e.target.value;
                                     setThresholdDrafts((prev) => ({
                                       ...prev,
-                                      [item.sku]: e.target.value,
-                                    }))
-                                  }
-                                  className="min-h-[30px] w-16 rounded-[var(--radius-sm)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-2 text-right text-xs text-[var(--color-foreground)] tabular-nums"
+                                      [item.sku]: nextVal,
+                                    }));
+                                    if (minErr) {
+                                      const nextErr = validateThresholdDraft(nextVal);
+                                      setThresholdErrors((prev) => {
+                                        const next = { ...prev };
+                                        if (nextErr) next[item.sku] = nextErr;
+                                        else delete next[item.sku];
+                                        return next;
+                                      });
+                                    }
+                                  }}
+                                  onBlur={(e) => {
+                                    if (e.target.value.trim() === String(item.lowStockThreshold)) {
+                                      setThresholdErrors((prev) => {
+                                        const next = { ...prev };
+                                        delete next[item.sku];
+                                        return next;
+                                      });
+                                      return;
+                                    }
+                                    const nextErr = validateThresholdDraft(e.target.value);
+                                    setThresholdErrors((prev) => {
+                                      const next = { ...prev };
+                                      if (nextErr) next[item.sku] = nextErr;
+                                      else delete next[item.sku];
+                                      return next;
+                                    });
+                                  }}
+                                  className={`min-h-[30px] w-16 rounded-[var(--radius-sm)] border bg-[var(--color-card)] px-2 text-right text-xs text-[var(--color-foreground)] tabular-nums ${
+                                    minErr ? "border-[var(--color-destructive)]" : "border-[var(--color-input-border)]"
+                                  }`}
                                 />
                                 {thresholdDirty && (
                                   <button
@@ -464,6 +705,11 @@ export function InventoryAndLogs({
                                   </button>
                                 )}
                               </div>
+                              {minErr && (
+                                <p id={minErrId} role="alert" className="mt-1 text-right text-[11px] font-medium text-[var(--color-destructive-ink)]">
+                                  {minErr}
+                                </p>
+                              )}
                             </td>
                             <td className="px-3 py-3">
                               <span
@@ -495,34 +741,74 @@ export function InventoryAndLogs({
                                     {delta > 0 ? `+${delta}` : `${delta}`}
                                   </button>
                                 ))}
-                                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
-                                  <input
-                                    type="number"
-                                    inputMode="numeric"
-                                    placeholder="+/-"
-                                    value={customVal}
-                                    aria-label={`Jumlah kustom stok ${item.name}`}
-                                    onChange={(e) =>
-                                      setCustomDeltas((prev) => ({
-                                        ...prev,
-                                        [item.sku]: e.target.value,
-                                      }))
-                                    }
-                                    className="min-h-[30px] w-16 rounded-[var(--radius-sm)] border border-[var(--color-input-border)] bg-[var(--color-card)] px-2 text-right text-xs text-[var(--color-foreground)] tabular-nums"
-                                  />
-                                  <button
-                                    type="button"
-                                    disabled={savingSku === item.sku || !customVal.trim()}
-                                    onClick={() => {
-                                      const parsed = Number(customVal);
-                                      if (Number.isInteger(parsed) && parsed !== 0) {
-                                        void handleStockDelta(item, parsed);
-                                      }
-                                    }}
-                                    className="min-h-[30px] shrink-0 whitespace-nowrap rounded-[var(--radius-sm)] border border-[var(--color-input-border)] bg-[var(--color-muted)] px-2.5 text-[11px] font-semibold text-[var(--color-foreground)] disabled:opacity-45"
-                                  >
-                                    OK
-                                  </button>
+                                <span className="inline-flex shrink-0 flex-col items-end gap-1">
+                                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                                    <input
+                                      ref={(el) => {
+                                        desktopCustomRefs.current[item.sku] = el;
+                                      }}
+                                      type="number"
+                                      inputMode="numeric"
+                                      placeholder="+/-"
+                                      value={customVal}
+                                      aria-label={`Jumlah kustom stok ${item.name}`}
+                                      aria-invalid={Boolean(customErr)}
+                                      aria-describedby={customErr ? customErrId : undefined}
+                                      onChange={(e) => {
+                                        const nextVal = e.target.value;
+                                        setCustomDeltas((prev) => ({
+                                          ...prev,
+                                          [item.sku]: nextVal,
+                                        }));
+                                        if (customErr) {
+                                          const nextErr = nextVal.trim() ? validateCustomDeltaDraft(nextVal) : null;
+                                          setCustomDeltaErrors((prev) => {
+                                            const next = { ...prev };
+                                            if (nextErr) next[item.sku] = nextErr;
+                                            else delete next[item.sku];
+                                            return next;
+                                          });
+                                        }
+                                      }}
+                                      onBlur={(e) => {
+                                        const val = e.target.value;
+                                        if (!val.trim()) {
+                                          setCustomDeltaErrors((prev) => {
+                                            const next = { ...prev };
+                                            delete next[item.sku];
+                                            return next;
+                                          });
+                                          return;
+                                        }
+                                        const nextErr = validateCustomDeltaDraft(val);
+                                        setCustomDeltaErrors((prev) => {
+                                          const next = { ...prev };
+                                          if (nextErr) next[item.sku] = nextErr;
+                                          else delete next[item.sku];
+                                          return next;
+                                        });
+                                      }}
+                                      className={`min-h-[30px] w-16 rounded-[var(--radius-sm)] border bg-[var(--color-card)] px-2 text-right text-xs text-[var(--color-foreground)] tabular-nums ${
+                                        customErr ? "border-[var(--color-destructive)]" : "border-[var(--color-input-border)]"
+                                      }`}
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={savingSku === item.sku || !customVal.trim()}
+                                      aria-label={`Terapkan perubahan stok ${item.name}`}
+                                      onClick={() => {
+                                        void handleApplyCustomDelta(item);
+                                      }}
+                                      className="min-h-[30px] shrink-0 whitespace-nowrap rounded-[var(--radius-sm)] border border-[var(--color-input-border)] bg-[var(--color-muted)] px-2.5 text-[11px] font-semibold text-[var(--color-foreground)] disabled:opacity-45"
+                                    >
+                                      Terapkan
+                                    </button>
+                                  </span>
+                                  {customErr && (
+                                    <p id={customErrId} role="alert" className="max-w-[200px] whitespace-normal text-right text-[11px] font-medium text-[var(--color-destructive-ink)]">
+                                      {customErr}
+                                    </p>
+                                  )}
                                 </span>
                               </div>
                             </td>
@@ -546,12 +832,14 @@ export function InventoryAndLogs({
               </p>
             </div>
 
-            {priceErrorMessages.length > 0 && (
+            {priceErrorEntries.length > 0 && (
               <div
                 role="alert"
                 className="border-b border-[var(--color-destructive-border)] bg-[var(--color-destructive-soft)] px-4 py-2 text-xs font-medium text-[var(--color-destructive-ink)]"
               >
-                {priceErrorMessages[0]}
+                {priceErrorEntries.length === 1
+                  ? `${priceErrorEntries[0].label}: ${priceErrorEntries[0].msg}`
+                  : `${priceErrorEntries.length} tarif perlu diperbaiki (${priceErrorEntries.map((e) => e.label).join(", ")}). Masukkan nominal Rupiah bulat lebih dari 0.`}
               </div>
             )}
 
@@ -594,6 +882,9 @@ export function InventoryAndLogs({
                         </div>
                         <div className="flex items-center gap-2">
                           <input
+                            ref={(el) => {
+                              mobilePriceRefs.current[rule.ruleKey] = el;
+                            }}
                             id={`price-mobile-${rule.ruleKey}`}
                             name={`price_mobile_${rule.ruleKey}`}
                             type="number"
@@ -611,12 +902,23 @@ export function InventoryAndLogs({
                                 [rule.ruleKey]: nextVal,
                               }));
                               if (err) {
+                                const nextErr = validatePriceDraft(nextVal);
                                 setPriceErrors((prev) => {
                                   const next = { ...prev };
-                                  delete next[rule.ruleKey];
+                                  if (nextErr) next[rule.ruleKey] = nextErr;
+                                  else delete next[rule.ruleKey];
                                   return next;
                                 });
                               }
+                            }}
+                            onBlur={(e) => {
+                              const nextErr = validatePriceDraft(e.target.value);
+                              setPriceErrors((prev) => {
+                                const next = { ...prev };
+                                if (nextErr) next[rule.ruleKey] = nextErr;
+                                else delete next[rule.ruleKey];
+                                return next;
+                              });
                             }}
                             className={`min-h-[44px] min-w-0 flex-1 rounded-[var(--radius-md)] border bg-[var(--color-card)] px-3 py-2 text-right text-base font-semibold text-[var(--color-foreground)] tabular-nums ${
                               err
@@ -628,6 +930,7 @@ export function InventoryAndLogs({
                           />
                           <button
                             type="button"
+                            aria-label={`Simpan tarif ${rule.label}`}
                             onClick={() => {
                               void handleSavePrice(rule);
                             }}
@@ -639,11 +942,12 @@ export function InventoryAndLogs({
                             }`}
                           >
                             <Save aria-hidden="true" className="h-3.5 w-3.5" />
-                            {savingRule === rule.ruleKey ? "..." : "Simpan"}
+                            {savingRule === rule.ruleKey ? "Menyimpan..." : "Simpan"}
                           </button>
                           {(dirty || err) && (
                             <button
                               type="button"
+                              aria-label={`Batal ubah tarif ${rule.label}`}
                               onClick={() => {
                                 setPriceDrafts((prev) => ({
                                   ...prev,
@@ -711,6 +1015,9 @@ export function InventoryAndLogs({
                             </td>
                             <td className="px-4 py-2.5 text-right align-top">
                               <input
+                                ref={(el) => {
+                                  desktopPriceRefs.current[rule.ruleKey] = el;
+                                }}
                                 id={`price-${rule.ruleKey}`}
                                 name={`price_${rule.ruleKey}`}
                                 type="number"
@@ -728,12 +1035,23 @@ export function InventoryAndLogs({
                                     [rule.ruleKey]: nextVal,
                                   }));
                                   if (err) {
+                                    const nextErr = validatePriceDraft(nextVal);
                                     setPriceErrors((prev) => {
                                       const next = { ...prev };
-                                      delete next[rule.ruleKey];
+                                      if (nextErr) next[rule.ruleKey] = nextErr;
+                                      else delete next[rule.ruleKey];
                                       return next;
                                     });
                                   }
+                                }}
+                                onBlur={(e) => {
+                                  const nextErr = validatePriceDraft(e.target.value);
+                                  setPriceErrors((prev) => {
+                                    const next = { ...prev };
+                                    if (nextErr) next[rule.ruleKey] = nextErr;
+                                    else delete next[rule.ruleKey];
+                                    return next;
+                                  });
                                 }}
                                 className={`min-h-[32px] w-28 rounded-[var(--radius-md)] border bg-[var(--color-card)] px-3 py-1 text-right text-xs font-semibold text-[var(--color-foreground)] tabular-nums ${
                                   err
@@ -757,6 +1075,7 @@ export function InventoryAndLogs({
                                 {(dirty || err) && (
                                   <button
                                     type="button"
+                                    aria-label={`Batal ubah tarif ${rule.label}`}
                                     onClick={() => {
                                       setPriceDrafts((prev) => ({
                                         ...prev,
@@ -775,6 +1094,7 @@ export function InventoryAndLogs({
                                 )}
                                 <button
                                   type="button"
+                                  aria-label={`Simpan tarif ${rule.label}`}
                                   onClick={() => {
                                     void handleSavePrice(rule);
                                   }}
@@ -786,7 +1106,7 @@ export function InventoryAndLogs({
                                   }`}
                                 >
                                   <Save aria-hidden="true" className="h-3 w-3" />
-                                  {savingRule === rule.ruleKey ? "..." : "Simpan"}
+                                  {savingRule === rule.ruleKey ? "Menyimpan..." : "Simpan"}
                                 </button>
                               </div>
                             </td>
@@ -871,32 +1191,34 @@ export function InventoryAndLogs({
                     const payment: PaymentStatus = order.paymentStatus ?? "UNPAID";
                     return (
                       <div key={order.id} className="space-y-2.5 p-4 text-xs">
-                        <div className="flex items-start justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() => onSelectOrder(order.id)}
-                            className="min-h-[44px] text-left"
-                          >
-                            <div className="mono font-bold text-[var(--color-primary)]">
-                              {order.orderCode}
+                        <button
+                          type="button"
+                          onClick={() => onSelectOrder(order.id)}
+                          className="block min-h-[44px] w-full space-y-1.5 rounded-[var(--radius-sm)] text-left"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="mono font-bold text-[var(--color-primary)]">
+                                {order.orderCode}
+                              </div>
+                              <div className="mt-0.5 font-semibold text-[var(--color-foreground)]">
+                                {order.customerName}
+                              </div>
+                              <div className="text-[var(--color-muted-foreground)] tabular-nums">
+                                {formatDateTimeWib(order.createdAt)}
+                              </div>
                             </div>
-                            <div className="mt-0.5 font-semibold text-[var(--color-foreground)]">
-                              {order.customerName}
-                            </div>
-                            <div className="text-[var(--color-muted-foreground)] tabular-nums">
-                              {formatDateTimeWib(order.createdAt)}
-                            </div>
-                          </button>
-                          <span
-                            className={`inline-flex shrink-0 rounded-[var(--radius-sm)] px-2 py-0.5 text-xs font-semibold ${statusBadgeStyle(order.status)}`}
-                          >
-                            {orderStatusLabel(order.status)}
-                          </span>
-                        </div>
-                        <div className="truncate text-[var(--color-secondary)]">
-                          {order.fileName} · {order.pageCount} hal. x {order.copies ?? 1} ·{" "}
-                          {printModeLabel(order.printMode)} · {bindingLabel(order.bindingType)}
-                        </div>
+                            <span
+                              className={`inline-flex shrink-0 rounded-[var(--radius-sm)] px-2 py-0.5 text-xs font-semibold ${statusBadgeStyle(order.status)}`}
+                            >
+                              {orderStatusLabel(order.status)}
+                            </span>
+                          </div>
+                          <div className="truncate text-[var(--color-secondary)]">
+                            {order.fileName} · {order.pageCount} hal. x {order.copies ?? 1} ·{" "}
+                            {printModeLabel(order.printMode)} · {bindingLabel(order.bindingType)}
+                          </div>
+                        </button>
                         <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
                           <div>
                             {order.quoteStandard !== order.quoteFinal && (
@@ -1187,7 +1509,7 @@ export function InventoryAndLogs({
                           </span>
                         )}
                       </div>
-                      <p className="mt-1 line-clamp-2 text-xs text-[var(--color-muted-foreground)]">
+                      <p className="mt-1 line-clamp-2 max-w-[65ch] text-xs leading-relaxed text-[var(--color-muted-foreground)]">
                         {wa.messageBody}
                       </p>
                     </div>
